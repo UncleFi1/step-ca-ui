@@ -2,7 +2,7 @@ package db
 
 import (
 	"database/sql"
-	"fmt"
+	"log"
 	"time"
 
 	"step-ui/models"
@@ -49,6 +49,10 @@ func InitLESchema(d *sql.DB) error {
 
 	-- Одна запись настроек
 	INSERT INTO le_settings (id, email) VALUES (1, '') ON CONFLICT (id) DO NOTHING;
+
+	-- Выпуск идёт в памяти процесса: после перезапуска продолжать его некому.
+	UPDATE le_certificates SET status='error', last_error='Прервано перезапуском, запустите ещё раз',
+		updated_at=NOW() WHERE status='pending';
 	`
 	_, err := d.Exec(schema)
 	return err
@@ -56,11 +60,12 @@ func InitLESchema(d *sql.DB) error {
 
 // ─── LE Certificates ──────────────────────────────────────────────────────────
 
-func GetLECerts(d *sql.DB) ([]*models.LECertificate, error) {
-	rows, err := d.Query(`SELECT id,domain,COALESCE(email,''),COALESCE(provider,'http01'),
-		COALESCE(cert_path,''),COALESCE(key_path,''),issued_at,expires_at,
-		auto_renew,COALESCE(status,'pending'),COALESCE(last_error,''),created_at,updated_at
-		FROM le_certificates ORDER BY created_at DESC`)
+const leColumns = `id,domain,COALESCE(email,''),COALESCE(provider,'http01'),
+	COALESCE(cert_path,''),COALESCE(key_path,''),issued_at,expires_at,
+	auto_renew,COALESCE(status,'pending'),COALESCE(last_error,''),created_at,updated_at`
+
+func queryLECerts(d *sql.DB, tail string, args ...interface{}) ([]*models.LECertificate, error) {
+	rows, err := d.Query(`SELECT `+leColumns+` FROM le_certificates `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -68,27 +73,34 @@ func GetLECerts(d *sql.DB) ([]*models.LECertificate, error) {
 	var certs []*models.LECertificate
 	for rows.Next() {
 		c := &models.LECertificate{}
-		rows.Scan(&c.ID, &c.Domain, &c.Email, &c.Provider,
+		if err := rows.Scan(&c.ID, &c.Domain, &c.Email, &c.Provider,
 			&c.CertPath, &c.KeyPath, &c.IssuedAt, &c.ExpiresAt,
-			&c.AutoRenew, &c.Status, &c.LastError, &c.CreatedAt, &c.UpdatedAt)
+			&c.AutoRenew, &c.Status, &c.LastError, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
 		certs = append(certs, c)
 	}
-	return certs, nil
+	return certs, rows.Err()
 }
 
+func GetLECerts(d *sql.DB) ([]*models.LECertificate, error) {
+	return queryLECerts(d, `ORDER BY created_at DESC`)
+}
+
+// GetLECert возвращает nil без ошибки, если записи нет.
 func GetLECert(d *sql.DB, id int) (*models.LECertificate, error) {
-	c := &models.LECertificate{}
-	err := d.QueryRow(`SELECT id,domain,COALESCE(email,''),COALESCE(provider,'http01'),
-		COALESCE(cert_path,''),COALESCE(key_path,''),issued_at,expires_at,
-		auto_renew,COALESCE(status,'pending'),COALESCE(last_error,''),created_at,updated_at
-		FROM le_certificates WHERE id=$1`, id).
-		Scan(&c.ID, &c.Domain, &c.Email, &c.Provider,
-			&c.CertPath, &c.KeyPath, &c.IssuedAt, &c.ExpiresAt,
-			&c.AutoRenew, &c.Status, &c.LastError, &c.CreatedAt, &c.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
+	certs, err := queryLECerts(d, `WHERE id=$1`, id)
+	if err != nil || len(certs) == 0 {
+		return nil, err
 	}
-	return c, err
+	return certs[0], nil
+}
+
+// GetLECertsForRenewal включает и сертификаты, прошлое обновление которых не
+// удалось: иначе один сбой навсегда выключал бы автообновление.
+func GetLECertsForRenewal(d *sql.DB) ([]*models.LECertificate, error) {
+	return queryLECerts(d, `WHERE auto_renew=true AND status IN ('active','error')
+		AND expires_at < NOW() + INTERVAL '30 days' ORDER BY expires_at`)
 }
 
 func CreateLECert(d *sql.DB, domain, email, provider string, autoRenew bool) (int, error) {
@@ -97,6 +109,17 @@ func CreateLECert(d *sql.DB, domain, email, provider string, autoRenew bool) (in
 		VALUES ($1,$2,$3,$4,'pending') RETURNING id`,
 		domain, email, provider, autoRenew).Scan(&id)
 	return id, err
+}
+
+// StartLECert помечает сертификат как выполняющийся. false — его уже выпускают.
+func StartLECert(d *sql.DB, id int) (bool, error) {
+	res, err := d.Exec(`UPDATE le_certificates SET status='pending',last_error='',updated_at=NOW()
+		WHERE id=$1 AND status IS DISTINCT FROM 'pending'`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func UpdateLECertStatus(d *sql.DB, id int, status, lastError string) error {
@@ -122,28 +145,6 @@ func DeleteLECert(d *sql.DB, id int) error {
 	return err
 }
 
-func GetLECertsForRenewal(d *sql.DB) ([]*models.LECertificate, error) {
-	rows, err := d.Query(`SELECT id,domain,COALESCE(email,''),COALESCE(provider,'http01'),
-		COALESCE(cert_path,''),COALESCE(key_path,''),issued_at,expires_at,
-		auto_renew,COALESCE(status,'pending'),COALESCE(last_error,''),created_at,updated_at
-		FROM le_certificates
-		WHERE auto_renew=true AND status='active'
-		AND expires_at < NOW() + INTERVAL '30 days'`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var certs []*models.LECertificate
-	for rows.Next() {
-		c := &models.LECertificate{}
-		rows.Scan(&c.ID, &c.Domain, &c.Email, &c.Provider,
-			&c.CertPath, &c.KeyPath, &c.IssuedAt, &c.ExpiresAt,
-			&c.AutoRenew, &c.Status, &c.LastError, &c.CreatedAt, &c.UpdatedAt)
-		certs = append(certs, c)
-	}
-	return certs, nil
-}
-
 // ─── LE Settings ──────────────────────────────────────────────────────────────
 
 func GetLESettings(d *sql.DB) (*models.LESettings, error) {
@@ -157,7 +158,10 @@ func GetLESettings(d *sql.DB) (*models.LESettings, error) {
 	if err == sql.ErrNoRows {
 		return &models.LESettings{Provider: "http01"}, nil
 	}
-	return s, err
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func SaveLESettings(d *sql.DB, s *models.LESettings) error {
@@ -174,7 +178,9 @@ func SaveLESettings(d *sql.DB, s *models.LESettings) error {
 // ─── LE Logs ──────────────────────────────────────────────────────────────────
 
 func AddLELog(d *sql.DB, domain, action, message string) {
-	d.Exec(`INSERT INTO le_logs (domain,action,message) VALUES ($1,$2,$3)`, domain, action, message)
+	if _, err := d.Exec(`INSERT INTO le_logs (domain,action,message) VALUES ($1,$2,$3)`, domain, action, message); err != nil {
+		log.Printf("[LE] log is not saved: %s %s: %v", domain, action, err)
+	}
 }
 
 func GetLELogs(d *sql.DB, domain string, limit int) ([]*models.LELog, error) {
@@ -194,48 +200,23 @@ func GetLELogs(d *sql.DB, domain string, limit int) ([]*models.LELog, error) {
 	var logs []*models.LELog
 	for rows.Next() {
 		l := &models.LELog{}
-		rows.Scan(&l.ID, &l.Domain, &l.Action, &l.Message, &l.CreatedAt)
+		if err := rows.Scan(&l.ID, &l.Domain, &l.Action, &l.Message, &l.CreatedAt); err != nil {
+			return nil, err
+		}
 		logs = append(logs, l)
 	}
-	return logs, nil
+	return logs, rows.Err()
 }
 
 // ─── Stats ────────────────────────────────────────────────────────────────────
 
-func GetLEStats(d *sql.DB) (total, active, expiringSoon, expired int) {
-	d.QueryRow(`SELECT COUNT(*) FROM le_certificates`).Scan(&total)
-	d.QueryRow(`SELECT COUNT(*) FROM le_certificates WHERE status='active'`).Scan(&active)
-	d.QueryRow(`SELECT COUNT(*) FROM le_certificates WHERE status='active' AND expires_at < NOW() + INTERVAL '30 days'`).Scan(&expiringSoon)
-	d.QueryRow(`SELECT COUNT(*) FROM le_certificates WHERE expires_at < NOW() OR status='expired'`).Scan(&expired)
+// GetLEStats считает по сроку, а не по статусу: сертификат, который не удалось
+// обновить, ещё действует и как раз истекает.
+func GetLEStats(d *sql.DB) (total, active, expiringSoon, expired int, err error) {
+	err = d.QueryRow(`SELECT COUNT(*),
+		COUNT(*) FILTER (WHERE expires_at > NOW()),
+		COUNT(*) FILTER (WHERE expires_at > NOW() AND expires_at < NOW() + INTERVAL '30 days'),
+		COUNT(*) FILTER (WHERE expires_at <= NOW())
+		FROM le_certificates`).Scan(&total, &active, &expiringSoon, &expired)
 	return
-}
-
-// ─── Helper ───────────────────────────────────────────────────────────────────
-
-func LECertExists(d *sql.DB, domain string) bool {
-	var n int
-	d.QueryRow(`SELECT COUNT(*) FROM le_certificates WHERE domain=$1`, domain).Scan(&n)
-	return n > 0
-}
-
-func GetLECertByDomain(d *sql.DB, domain string) (*models.LECertificate, error) {
-	c := &models.LECertificate{}
-	err := d.QueryRow(`SELECT id,domain,COALESCE(email,''),COALESCE(provider,'http01'),
-		COALESCE(cert_path,''),COALESCE(key_path,''),issued_at,expires_at,
-		auto_renew,COALESCE(status,'pending'),COALESCE(last_error,''),created_at,updated_at
-		FROM le_certificates WHERE domain=$1`, domain).
-		Scan(&c.ID, &c.Domain, &c.Email, &c.Provider,
-			&c.CertPath, &c.KeyPath, &c.IssuedAt, &c.ExpiresAt,
-			&c.AutoRenew, &c.Status, &c.LastError, &c.CreatedAt, &c.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	return c, err
-}
-
-// GetLECertCount возвращает количество LE сертификатов
-func GetLECertCount(d *sql.DB) int {
-	var n int
-	d.QueryRow(fmt.Sprintf(`SELECT COUNT(*) FROM le_certificates`)).Scan(&n)
-	return n
 }

@@ -35,7 +35,8 @@
       <td style="color:var(--muted)">{{fmtTime .IssuedAt}}</td>
       <td>{{fmtTime .ExpiresAt}}</td>
       <td>
-        {{if eq .Status "active"}}<span class="badge ok">активен</span>
+        {{if and (eq .Status "active") (le (daysLeft .ExpiresAt) 0)}}<span class="badge danger">истёк</span>
+        {{else if eq .Status "active"}}<span class="badge ok">активен</span>
         {{else if eq .Status "pending"}}<span class="badge blue">выпускается</span>
         {{else if eq .Status "error"}}<span class="badge danger" title="{{.LastError}}">ошибка</span>
         {{else}}<span class="badge gray">{{.Status}}</span>{{end}}
@@ -49,18 +50,20 @@
         </form>
       </td>
       <td style="display:flex;gap:4px;flex-wrap:wrap">
-        {{if eq .Status "active"}}
+        {{if .CertPath}}
         <a href="/le/download/cert/{{.ID}}" class="btn btn-ghost btn-sm">CRT</a>
         <a href="/le/download/key/{{.ID}}" class="btn btn-ghost btn-sm">KEY</a>
         {{end}}
+        {{if ne .Status "pending"}}
         <form method="POST" action="/le/{{.ID}}/renew" style="display:inline"
           data-confirm="Перевыпустить сертификат для {{.Domain}}?"
           data-confirm-btn="Перевыпустить" data-confirm-class="warning" data-confirm-title="Обновление LE сертификата">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <button type="submit" class="btn btn-warn btn-sm" title="Перевыпустить">&#x21BA;</button>
         </form>
+        {{end}}
         <form method="POST" action="/le/{{.ID}}/delete" style="display:inline"
-          data-confirm="Удалить сертификат для {{.Domain}}? Файлы останутся на диске."
+          data-confirm="Удалить сертификат для {{.Domain}}? Сертификат и закрытый ключ будут стёрты с диска."
           data-confirm-btn="Удалить" data-confirm-title="Удаление LE сертификата">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <button type="submit" class="btn btn-danger btn-sm" title="Удалить">&times;</button>

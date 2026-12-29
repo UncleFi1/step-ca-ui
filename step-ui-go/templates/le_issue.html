@@ -25,20 +25,16 @@
           <select name="provider" id="providerSelect" onchange="showProviderHelp(this.value)">
             <option value="http01"     {{if eq .LESettings.Provider "http01"}}selected{{end}}>HTTP-01 (порт 80 должен быть открыт)</option>
             <option value="cloudflare" {{if eq .LESettings.Provider "cloudflare"}}selected{{end}}>DNS-01 &mdash; Cloudflare</option>
-            <option value="route53"    {{if eq .LESettings.Provider "route53"}}selected{{end}}>DNS-01 &mdash; AWS Route53</option>
           </select>
         </div>
         <div id="helpHttp01" class="le-help">
           <strong>HTTP-01:</strong> Let's Encrypt обратится на <code>http://example.com/.well-known/acme-challenge/</code>.
-          Порт 80 должен быть открыт и доступен из интернета.
+          Порт 80 должен быть открыт и доступен из интернета. В <code>docker-compose.yml</code> он по умолчанию
+          не опубликован: добавьте для step-ui порт <code>80:80</code>.
         </div>
         <div id="helpCloudflare" class="le-help" style="display:none">
           <strong>DNS-01 Cloudflare:</strong> Автоматически создаёт TXT запись через Cloudflare API.
           Настрой API Token в <a href="/le/settings" style="color:var(--accent)">Настройках LE</a>.
-        </div>
-        <div id="helpRoute53" class="le-help" style="display:none">
-          <strong>DNS-01 Route53:</strong> Автоматически создаёт TXT запись через AWS Route53.
-          Настрой ключи в <a href="/le/settings" style="color:var(--accent)">Настройках LE</a>.
         </div>
         <div class="form-full" style="margin-top:12px">
           <label style="display:flex;align-items:center;gap:8px;text-transform:none;font-size:12px;font-weight:500;color:var(--text)">
@@ -59,7 +55,7 @@
         <div style="margin-bottom:6px"><span class="badge ok">HTTP-01</span></div>
         <p style="margin-bottom:12px">Подходит если сервер доступен из интернета на порту 80.</p>
         <div style="margin-bottom:6px"><span class="badge blue">DNS-01</span></div>
-        <p style="margin-bottom:12px">Подходит для любых доменов. Требует доступ к DNS через API.</p>
+        <p style="margin-bottom:12px">Подходит для любых доменов, в том числе для <code>*.example.com</code>. Требует доступ к DNS через API.</p>
         <hr style="border-color:var(--border);margin:12px 0">
         <p>Авто-обновление проверяет сертификаты каждые 24 часа и обновляет за 30 дней до истечения.</p>
       </div>
@@ -73,7 +69,7 @@
 <script>
 function showProviderHelp(v){
   document.querySelectorAll('.le-help').forEach(function(el){el.style.display='none';});
-  var m={'http01':'helpHttp01','cloudflare':'helpCloudflare','route53':'helpRoute53'};
+  var m={'http01':'helpHttp01','cloudflare':'helpCloudflare'};
   if(m[v]) document.getElementById(m[v]).style.display='block';
 }
 showProviderHelp(document.getElementById('providerSelect').value);

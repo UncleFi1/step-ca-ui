@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"database/sql"
+	"encoding/gob"
 	"fmt"
 	"html/template"
 	"log"
@@ -23,6 +24,12 @@ var (
 	BuildDate = "2026-06-02"
 	GitCommit = "unknown"
 )
+
+func init() {
+	// Без регистрации типа gorilla/sessions не может записать сообщение в cookie,
+	// и после редиректа оно молча пропадает.
+	gob.Register(models.FlashMsg{})
+}
 
 type Handler struct {
 	db    *sql.DB
@@ -81,7 +88,7 @@ func (h *Handler) loadTemplates() {
 		}
 		h.tmpls[page] = t
 	}
-	for _, page := range []string{"login", "forgot_password", "reset_password"} {
+	for _, page := range []string{"login", "forgot_password", "reset_password", "change_password"} {
 		file := fmt.Sprintf("templates/%s.html", page)
 		if t, err := template.New(fmt.Sprintf("%s.html", page)).Funcs(funcs).ParseFiles(file); err == nil {
 			h.tmpls[page] = t
@@ -94,16 +101,12 @@ func (h *Handler) loadTemplates() {
 func (h *Handler) templateFuncs() template.FuncMap {
 	return template.FuncMap{
 		"daysLeft": func(t *time.Time) int {
-			if t == nil {
-				return 999
-			}
-			return int(time.Until(*t).Hours() / 24)
+			return daysLeftVal(t)
 		},
+		"certState":      certState,
+		"certStateLabel": certStateLabel,
 		"badgeClass": func(t *time.Time) string {
-			if t == nil {
-				return "ok"
-			}
-			d := int(time.Until(*t).Hours() / 24)
+			d := daysLeftVal(t)
 			if d <= 0 {
 				return "danger"
 			}
@@ -181,10 +184,34 @@ func (h *Handler) sessionInfo(r *http.Request) *models.SessionInfo {
 	return &models.SessionInfo{UserID: id, Username: username, Role: role, Theme: theme}
 }
 
+// maxFlashRunes — сообщение едет в cookie вместе с сессией, а она не длиннее
+// 4096 байт. Не поместится сообщение — не сохранится и вся сессия.
+const maxFlashRunes = 400
+
 func (h *Handler) flash(w http.ResponseWriter, r *http.Request, t, text string) {
+	if runes := []rune(text); len(runes) > maxFlashRunes {
+		text = string(runes[:maxFlashRunes]) + "…"
+	}
 	s := h.sess(r)
 	s.AddFlash(models.FlashMsg{Type: t, Text: text})
-	s.Save(r, w)
+	if err := s.Save(r, w); err != nil {
+		log.Printf("flash message is not saved: path=%s err=%v", r.URL.Path, err)
+	}
+}
+
+// addMsg добавляет сообщение на страницу, которая показывается без редиректа.
+func addMsg(data map[string]interface{}, t, text string) {
+	msgs, _ := data["Msgs"].([]models.FlashMsg)
+	data["Msgs"] = append(msgs, models.FlashMsg{Type: t, Text: text})
+}
+
+// showDBError предупреждает, что данные на странице неполные: без этого сбой базы
+// выглядит так, будто сертификатов или пользователей просто нет.
+func (h *Handler) showDBError(data map[string]interface{}, err error) {
+	if err != nil {
+		log.Printf("database: %v", err)
+		addMsg(data, "err", "База данных не ответила, данные на странице неполные")
+	}
 }
 
 func (h *Handler) popFlash(w http.ResponseWriter, r *http.Request) []models.FlashMsg {
@@ -248,7 +275,7 @@ func (h *Handler) render(w http.ResponseWriter, page string, data map[string]int
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	name := "layout"
-	if page == "login" || page == "forgot_password" || page == "reset_password" {
+	if page == "login" || page == "forgot_password" || page == "reset_password" || page == "change_password" {
 		name = page + ".html"
 	} else if page == "admin" || (len(page) >= 6 && page[:6] == "admin_") {
 		name = "admin_layout"

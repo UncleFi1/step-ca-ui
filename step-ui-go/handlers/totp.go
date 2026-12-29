@@ -2,13 +2,16 @@ package handlers
 
 import (
 	"crypto/rand"
+	"encoding/base32"
 	"encoding/hex"
 	"fmt"
 	"image/png"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 	appdb "step-ui/db"
 	"step-ui/security"
@@ -66,12 +69,9 @@ func (h *Handler) Profile2FAQR(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	key, err := totp.Generate(totp.GenerateOpts{
-		Issuer:      totpIssuer,
-		AccountName: u.Username,
-		Secret:      []byte(u.TOTPPendingSecret),
-	})
+	key, err := pendingTOTPKey(u.Username, u.TOTPPendingSecret)
 	if err != nil {
+		log.Printf("2FA QR: uid=%d: %v", u.ID, err)
 		http.NotFound(w, r)
 		return
 	}
@@ -82,6 +82,17 @@ func (h *Handler) Profile2FAQR(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/png")
 	_ = png.Encode(w, img)
+}
+
+// pendingTOTPKey собирает ключ для QR-кода. В базе секрет лежит уже в base32, а
+// Generate кодирует его сам: без раскодирования в QR попал бы другой секрет, и
+// коды из приложения не подходили бы.
+func pendingTOTPKey(username, secret string) (*otp.Key, error) {
+	raw, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	if err != nil {
+		return nil, err
+	}
+	return totp.Generate(totp.GenerateOpts{Issuer: totpIssuer, AccountName: username, Secret: raw})
 }
 
 func (h *Handler) Profile2FAConfirm(w http.ResponseWriter, r *http.Request) {
@@ -101,14 +112,16 @@ func (h *Handler) Profile2FAConfirm(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/profile/2fa", http.StatusFound)
 		return
 	}
+	// Сначала коды, потом 2FA: иначе при сбое пользователь остался бы с включённой
+	// 2FA, но без резервных кодов.
 	recoveryCodes, hashes := generateRecoveryCodes(8)
-	if err := appdb.EnableUserTOTP(h.db, u.ID, u.TOTPPendingSecret); err != nil {
-		h.flash(w, r, "err", "Не удалось включить 2FA")
-		http.Redirect(w, r, "/profile/2fa", http.StatusFound)
-		return
+	err := appdb.ReplaceRecoveryCodes(h.db, u.ID, hashes)
+	if err == nil {
+		err = appdb.EnableUserTOTP(h.db, u.ID, u.TOTPPendingSecret)
 	}
-	if err := appdb.ReplaceRecoveryCodes(h.db, u.ID, hashes); err != nil {
-		h.flash(w, r, "err", "2FA включена, но recovery-коды не сохранены")
+	if err != nil {
+		log.Printf("2FA enable: uid=%d: %v", u.ID, err)
+		h.flash(w, r, "err", "Не удалось включить 2FA")
 		http.Redirect(w, r, "/profile/2fa", http.StatusFound)
 		return
 	}
@@ -158,7 +171,9 @@ func generateRecoveryCodes(n int) ([]string, []string) {
 	hashes := make([]string, 0, n)
 	for i := 0; i < n; i++ {
 		raw := make([]byte, 9)
-		_, _ = rand.Read(raw)
+		if _, err := rand.Read(raw); err != nil {
+			panic("random generator failed: " + err.Error())
+		}
 		hexed := strings.ToUpper(hex.EncodeToString(raw))
 		code := fmt.Sprintf("%s-%s-%s", hexed[:6], hexed[6:12], hexed[12:18])
 		codes = append(codes, code)
@@ -178,8 +193,12 @@ func (h *Handler) verifyRecoveryCode(userID int, code string) bool {
 	}
 	for id, hash := range hashes {
 		if security.VerifyPassword(code, hash) {
-			_ = appdb.UseRecoveryCode(h.db, id)
-			return true
+			// Не погасили код — не пускаем: иначе он сработал бы и второй раз.
+			used, err := appdb.UseRecoveryCode(h.db, id)
+			if err != nil {
+				log.Printf("recovery code: uid=%d: %v", userID, err)
+			}
+			return used
 		}
 	}
 	return false

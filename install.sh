@@ -5,13 +5,13 @@
 #
 # Modes:
 #   install  — clean installation, writes .env and credentials.txt
-#   update   — backup + optional git checkout + docker compose up -d --build
+#   update   — backup + optional git checkout + rebuild and restart
 #   backup   — export project files, .env, PostgreSQL dump and Docker volumes
 #
 # Output is quiet by default. Full logs go to /var/log/step-ca-ui-install.log
 # or /tmp/step-ca-ui-install-<ts>.log if /var/log is not writable.
 # ──────────────────────────────────────────────────────────────────────────────
-set -euo pipefail
+set -Eeuo pipefail
 
 VERBOSE=0
 LANG_CHOICE=""
@@ -136,16 +136,24 @@ t() {
     en:env_exists) echo ".env already exists — overwrite? Existing passwords will be lost" ;;
     ru:aborted_env) echo "Отменено пользователем. Существующий .env сохранён." ;;
     en:aborted_env) echo "Aborted by user. Existing .env preserved." ;;
-    ru:build_start) echo "Сборка и запуск контейнеров      " ;;
-    en:build_start) echo "Building and starting containers " ;;
+    ru:build_start) echo "Сборка образов                   " ;;
+    en:build_start) echo "Building images                  " ;;
+    ru:up_start) echo "Запуск контейнеров               " ;;
+    en:up_start) echo "Starting containers              " ;;
+    ru:db_password) echo "Смена пароля PostgreSQL          " ;;
+    en:db_password) echo "Changing PostgreSQL password     " ;;
+    ru:db_password_failed) echo "не удалось сменить пароль PostgreSQL" ;;
+    en:db_password_failed) echo "cannot change the PostgreSQL password" ;;
+    ru:privileged) echo "Docker здесь не запускает обычные контейнеры (так бывает внутри LXC в Proxmox), поэтому они работают в режиме privileged. Как исправить, написано в README" ;;
+    en:privileged) echo "Docker cannot start ordinary containers here (happens inside LXC on Proxmox), so they run privileged. README explains how to fix it" ;;
     ru:wait_ready) echo "Ожидание готовности сервисов     " ;;
     en:wait_ready) echo "Waiting for services to be ready " ;;
     ru:running) echo "Step-CA UI запущен" ;;
     en:running) echo "Step-CA UI is up and running" ;;
     ru:not_healthy) echo "Контейнеры запущены, но пока не healthy" ;;
     en:not_healthy) echo "Containers started but are not healthy yet" ;;
-    ru:change_password) echo "Смените пароль admin сразу после первого входа." ;;
-    en:change_password) echo "Change the admin password right after first login." ;;
+    ru:change_password) echo "При первом входе система попросит заменить этот пароль на свой." ;;
+    en:change_password) echo "You will be asked to replace this password with your own at first login." ;;
     ru:self_signed) echo "TLS-сертификат self-signed — примите предупреждение браузера или импортируйте Root CA." ;;
     en:self_signed) echo "TLS certificate is self-signed — accept the browser warning or import Root CA." ;;
     ru:update_requires_env) echo "Для обновления нужен существующий .env. Для чистой установки выберите install." ;;
@@ -166,6 +174,16 @@ t() {
     en:dirty_git) echo "Git working tree has local changes. Code update may overwrite them." ;;
     ru:continue) echo "Продолжить" ;;
     en:continue) echo "Continue" ;;
+    ru:backup_failed) echo "Бэкап неполный, не сохранено" ;;
+    en:backup_failed) echo "Backup is incomplete, not saved" ;;
+    ru:backup_continue) echo "Обновить без полного бэкапа" ;;
+    en:backup_continue) echo "Update without a complete backup" ;;
+    ru:no_dump) echo "PostgreSQL не запущен: дампа базы нет, сохранён только его volume" ;;
+    en:no_dump) echo "PostgreSQL is not running: no database dump, only its volume is saved" ;;
+    ru:old_data) echo "Остались данные прошлой установки, новые пароли к ним не подойдут. Чтобы сохранить данные, запустите ./install.sh --mode update. Чтобы начать с нуля, сначала удалите их: docker compose down -v. Найден volume" ;;
+    en:old_data) echo "Data of a previous installation exists and new passwords will not match it. To keep the data run ./install.sh --mode update. To start over remove it first: docker compose down -v. Found volume" ;;
+    ru:git_failed) echo "не удалось перейти на версию" ;;
+    en:git_failed) echo "cannot switch to version" ;;
     ru:update_done) echo "Обновление завершено" ;;
     en:update_done) echo "Update completed" ;;
     ru:install_done) echo "Установка завершена" ;;
@@ -197,14 +215,31 @@ say_fail() { printf " ${C_RED}✗${C_RESET}\n"; _log "  FAIL"; }
 say_warn() { printf "\n  ${C_YELLOW}⚠${C_RESET} %s\n" "$*"; _log "WARN: $*"; }
 say_info() { printf "  ${C_DIM}%s${C_RESET}\n" "$*"; _log "INFO: $*"; }
 
+# Вывод многих шагов уходит в лог. Ошибку показываем на экране через копию stderr.
+exec 3>&2
+ERR_LINE=""
+REPORTED=0
+
+show_failure() {
+  REPORTED=1
+  printf "\n${C_RED}${C_BOLD}✗ %s${C_RESET}\n" "$(t failed)" >&3
+  printf "  %s: %s\n" "$(t error)" "$*" >&3
+  printf "  %s: ${C_BOLD}%s${C_RESET}\n" "$(t full_log)" "$LOG_FILE" >&3
+  _log "ERROR: $*"
+}
+
 die() {
-  printf "\n${C_RED}${C_BOLD}✗ %s${C_RESET}\n" "$(t failed)" >&2
-  printf "  %s: %s\n" "$(t error)" "$*" >&2
-  printf "  %s: ${C_BOLD}%s${C_RESET}\n" "$(t full_log)" "$LOG_FILE" >&2
+  show_failure "$*"
   exit 1
 }
 
-trap 'die "$(t unexpected) $LINENO"' ERR
+on_exit() {
+  local rc=$?
+  if (( rc != 0 && REPORTED == 0 )); then show_failure "$(t unexpected) ${ERR_LINE:-?}"; fi
+}
+
+trap 'ERR_LINE=$LINENO' ERR
+trap on_exit EXIT
 
 ask() {
   local prompt="$1" default="${2:-}" reply
@@ -384,6 +419,15 @@ port_in_use() {
   return 1
 }
 
+# Первый свободный порт начиная с $1.
+free_port() {
+  local port
+  for ((port = $1; port < $1 + 20; port++)); do
+    if ! port_in_use "$port"; then echo "$port"; return; fi
+  done
+  echo "$1"
+}
+
 get_env_value() {
   local key="$1"
   [[ -f .env ]] || return 0
@@ -436,8 +480,8 @@ wait_for_healthy() {
   while (( elapsed < timeout )); do
     status=$(compose ps --format '{{.Service}}|{{.Status}}' 2>/dev/null \
       | awk -F'|' -v svc="$service" '$1==svc {print $2; exit}')
-    [[ "$status" == *"healthy"* ]]   && return 0
-    [[ "$status" == *"unhealthy"* ]] && return 1
+    [[ "$status" == *"(healthy)"* ]]   && return 0
+    [[ "$status" == *"(unhealthy)"* ]] && return 1
     sleep 2; ((elapsed+=2))
   done
   return 1
@@ -460,10 +504,88 @@ wait_all_services() {
   $all_healthy
 }
 
+# Postgres и CA запоминают пароль при первом запуске. Новый .env поверх старых
+# данных оставил бы систему без доступа и к базе, и к ключам CA.
+check_no_old_data() {
+  local project volume
+  # .env ещё нет, а без пароля базы compose не разбирает файл.
+  project="$(POSTGRES_PASSWORD=unused compose config 2>>"$LOG_FILE" | sed -n 's/^name: *//p' | head -n1 || true)"
+  [[ -n "$project" ]] || project="$(basename "$PROJECT_DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+  for volume in postgres-data step-ca-data; do
+    if docker_cmd volume inspect "${project}_${volume}" >/dev/null 2>&1; then
+      die "$(t old_data) ${project}_${volume}"
+    fi
+  done
+}
+
+build_images() {
+  say_step "$(t build_start)"
+  {
+    compose pull --quiet 2>/dev/null || true
+    compose build
+  } >>"$LOG_FILE" 2>&1
+  say_ok
+}
+
+start_containers() {
+  say_step "$(t up_start)"
+  compose up -d >>"$LOG_FILE" 2>&1
+  say_ok
+}
+
+# Особые права контейнерам не нужны, но внутри LXC Docker иногда не может
+# запустить обычный контейнер. Проверяем на пустом запуске до остановки рабочих.
+choose_privileges() {
+  local extra=docker-compose.privileged.yml image=postgres:16-alpine files base
+  [[ -f "$extra" ]] || return 0
+  files="$(get_env_value COMPOSE_FILE)"
+  if ! docker_cmd image inspect "$image" >/dev/null 2>&1; then
+    # Нет образа — проверять нечем, о причине сообщит сам запуск.
+    run docker_cmd pull --quiet "$image" || return 0
+  fi
+  base="docker-compose.yml"
+  if [[ -f docker-compose.override.yml ]]; then base+=":docker-compose.override.yml"; fi
+  if run docker_cmd run --rm "$image" true; then
+    if [[ ":$files:" == *":$extra:"* ]]; then
+      # Остальные файлы списка мог добавить сам владелец, их оставляем.
+      files=":$files:"; files="${files/":$extra:"/:}"; files="${files#:}"; files="${files%:}"
+      set_env_value COMPOSE_FILE "${files:-$base}"
+    fi
+    _log "Containers run without privileged"
+    return 0
+  fi
+  if [[ ":$files:" != *":$extra:"* ]]; then set_env_value COMPOSE_FILE "${files:-$base}:$extra"; fi
+  say_warn "$(t privileged)"
+}
+
+db_password_is_default() {
+  case "$(get_env_value POSTGRES_PASSWORD)" in
+    ""|stepui_secret|change-me-min-8-chars) return 0 ;;
+  esac
+  return 1
+}
+
+# Пароль из файлов проекта знает любой. Меняем его, пока старый step-ui ещё
+# работает, сразу перед перезапуском.
+secure_db_password() {
+  if ! db_password_is_default || [[ ! -f rotate-db-password.sh ]]; then return 0; fi
+  say_step "$(t db_password)"
+  if ! docker_cmd ps --format '{{.Names}}' | grep -q '^postgres$'; then
+    { run compose up -d postgres && run wait_for_healthy postgres 120; } || die "$(t db_password_failed)"
+  fi
+  run $SUDO bash ./rotate-db-password.sh --no-restart --lang "$LANG_CHOICE" || die "$(t db_password_failed)"
+  say_ok
+}
+
 install_mode() {
+  check_no_old_data
+  if [[ -f .env ]]; then
+    confirm "$(t env_exists)" "N" || die "$(t aborted_env)"
+    cp .env ".env.backup.$(date +%s)"
+  fi
   printf "\n${C_BOLD}${C_BLUE}▸${C_RESET} %s\n" "$(t configuration)"
 
-  local host_ip ui_port_default ui_port provisioner tz_value url
+  local host_ip ui_port_default ui_port crl_port provisioner tz_value url healthy=true
   mapfile -t PRIVATE_IPS < <(detect_private_ips)
   _log "Detected IPs: ${PRIVATE_IPS[*]}"
 
@@ -507,8 +629,9 @@ install_mode() {
     ui_port_default="443"
   fi
   ui_port="$(ask "$(t https_port)" "$ui_port_default")"
-  [[ "$ui_port" =~ ^[0-9]+$ ]] || die "$(t invalid_port): $ui_port"
+  [[ "$ui_port" =~ ^[0-9]{1,5}$ ]] && (( 10#$ui_port >= 1 && 10#$ui_port <= 65535 )) || die "$(t invalid_port): $ui_port"
   url="$(app_url "$host_ip" "$ui_port")"
+  crl_port="$(free_port 9080)"
 
   provisioner="$(ask "$(t provisioner)" "admin")"
   tz_value="$(detect_timezone)"
@@ -529,19 +652,16 @@ install_mode() {
 
   say_step "$(t writing_env)"
   {
-    if [[ -f .env ]]; then
-      if confirm "$(t env_exists)" "N" >&2; then
-        cp .env ".env.backup.$(date +%s)"
-      else
-        die "$(t aborted_env)"
-      fi
-    fi
+    # Права закрываем до записи паролей, а не после.
+    rm -f .env credentials.txt
+    (umask 077; : > .env; : > credentials.txt)
 
     cat > .env <<EOF
 # Step-CA UI — environment configuration
 # Generated by install.sh on $(date '+%Y-%m-%d %H:%M:%S %Z')
 HOST_IP=${host_ip}
 UI_HTTPS_PORT=${ui_port}
+CRL_HTTP_PORT=${crl_port}
 PROVISIONER=${provisioner}
 CA_PASSWORD=${ca_password}
 STEP_CA_IMAGE=smallstep/step-ca:0.30.2
@@ -563,54 +683,64 @@ URL:      ${url}
 Login:    admin
 Password: ${admin_password}
 
-Change this password right after first login.
+You will be asked to replace this password with your own at first login.
 This file has chmod 600. Delete it after storing the password.
 EOF
     chmod 600 credentials.txt
   } >>"$LOG_FILE" 2>&1
   say_ok
 
-  say_step "$(t build_start)"
-  {
-    compose pull --quiet 2>/dev/null || true
-    compose up -d --build
-  } >>"$LOG_FILE" 2>&1
-  say_ok
+  build_images
+  choose_privileges
+  start_containers
 
-  wait_all_services "$url" || true
-  final_report "$url" "install" "$admin_password"
+  wait_all_services "$url" || healthy=false
+  final_report "$url" "install" "$healthy" "$admin_password"
+}
+
+# tar возвращает 1, если файл изменился во время чтения. Для работающей базы это
+# обычное дело, настоящие ошибки начинаются с 2.
+tar_backup() {
+  local rc=0
+  tar "$@" || rc=$?
+  (( rc <= 1 ))
 }
 
 backup_update() {
-  local kind="${1:-update}" ts backup_dir
+  local kind="${1:-update}" ts backup_dir failed="" no_dump=false
   ts="$(date +%Y%m%d_%H%M%S)"
   backup_dir="${BACKUP_DIR:-$PROJECT_DIR/backups/$kind-$ts}"
-  mkdir -p "$backup_dir/volumes"
+  # В бэкапе лежат ключи CA и пароли, поэтому он только для владельца.
+  (umask 077; mkdir -p "$PROJECT_DIR/backups" "$backup_dir/volumes")
+  chmod 700 "$PROJECT_DIR/backups" "$backup_dir"
 
   say_step "$(t backup_start)"
   {
-    echo "$backup_dir" > "$PROJECT_DIR/backups/LATEST" 2>/dev/null || true
-    tar --exclude='./.git' --exclude='./backups' --exclude='./credentials.txt' \
-      -czf "$backup_dir/project-files.tgz" -C "$PROJECT_DIR" . || true
-    [[ -f .env ]] && cp .env "$backup_dir/.env"
+    tar_backup --exclude='./.git' --exclude='./backups' --exclude='./credentials.txt' \
+      -czf "$backup_dir/project-files.tgz" -C "$PROJECT_DIR" . || failed+=" project-files.tgz"
+    if [[ -f .env ]]; then cp .env "$backup_dir/.env" || failed+=" .env"; fi
 
     if docker_cmd ps --format '{{.Names}}' | grep -q '^postgres$'; then
-      compose exec -T postgres pg_dump -U stepui stepui > "$backup_dir/postgres-stepui.sql" || true
+      docker_cmd exec postgres pg_dump -U stepui stepui > "$backup_dir/postgres-stepui.sql" || failed+=" postgres-stepui.sql"
+    else
+      no_dump=true
     fi
 
     local volumes
     volumes="$(for c in postgres step-ca step-ui; do
       docker_cmd inspect "$c" --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' 2>/dev/null || true
-    done | sort -u)"
+    done | sort -u | sed '/^$/d')"
+    [[ -n "$volumes" ]] || failed+=" volumes"
 
     while IFS= read -r volume; do
       [[ -n "$volume" ]] || continue
       local mountpoint
       mountpoint="$(docker_cmd volume inspect "$volume" --format '{{.Mountpoint}}' 2>/dev/null || true)"
-      [[ -n "$mountpoint" && -d "$mountpoint" ]] || continue
-      tar -czf "$backup_dir/volumes/$volume.tgz" -C "$mountpoint" . || true
+      if [[ -z "$mountpoint" || ! -d "$mountpoint" ]] \
+        || ! tar_backup -czf "$backup_dir/volumes/$volume.tgz" -C "$mountpoint" .; then
+        failed+=" $volume"
+      fi
     done <<< "$volumes"
-
     {
       printf '{\n'
       printf '  "format": "step-ca-ui-cli-backup-v1",\n'
@@ -631,8 +761,21 @@ backup_update() {
       printf '\n  ]\n'
       printf '}\n'
     } > "$backup_dir/manifest.json"
+    chmod -R go-rwx "$backup_dir"
   } >>"$LOG_FILE" 2>&1
+
+  if [[ -n "$failed" ]]; then
+    say_fail
+    say_warn "$(t backup_failed):$failed"
+    say_info "$(t backup_dir): $backup_dir"
+    if [[ "$kind" == "update" && "$ASSUME_YES" != "1" ]] && confirm "$(t backup_continue)" "N"; then
+      return 0
+    fi
+    die "$(t backup_failed):$failed"
+  fi
+  echo "$backup_dir" > "$PROJECT_DIR/backups/LATEST"
   say_ok
+  if $no_dump; then say_warn "$(t no_dump)"; fi
   say_info "$(t backup_dir): $backup_dir"
 }
 
@@ -641,7 +784,7 @@ sync_ca_password_from_existing() {
     return
   fi
   if ! confirm "$(t sync_ca_pw)" "Y"; then
-    return
+    return 0
   fi
   local secret
   secret="$(docker_cmd exec step-ca sh -c 'cat /home/step/secrets/password 2>/dev/null || true' | tr -d '\r\n')"
@@ -671,26 +814,35 @@ ensure_update_env() {
 	append_missing_env STEPCA_MAX_TLS_CERT_DURATION 87600h
 	append_missing_env PROVISIONER "$provisioner"
 	append_missing_env HOST_IP "$host_ip"
+	append_missing_env CRL_HTTP_PORT "$(free_port 9080)"
+	# Раньше без этой строки база молча получала пароль из docker-compose.yml.
+	# Записываем его как есть, дальше secure_db_password сменит.
+	if [[ -z "$(get_env_value POSTGRES_PASSWORD)" ]]; then set_env_value POSTGRES_PASSWORD stepui_secret; fi
 }
 
 git_update_if_requested() {
   if [[ ! -d .git ]]; then
     _log "No .git directory, skipping git update"
-    return
+    return 0
   fi
   if ! confirm "$(t update_git)" "Y"; then
-    return
+    return 0
   fi
   if [[ -n "$(git status --porcelain)" ]]; then
     say_warn "$(t dirty_git)"
-    confirm "$(t continue)" "N" || return
+    # Отказ — это «оставить код как есть», а не ошибка обновления.
+    confirm "$(t continue)" "N" || return 0
   fi
   run git fetch --tags origin
   local latest target
-  latest="$(git tag --list 'v*' --sort=-version:refname | head -n1)"
+  latest="$(git tag --list 'v*' --sort=-version:refname | sed -n 1p)"
   [[ -n "$latest" ]] || latest="main"
   target="$(ask "$(t target_version)" "$latest")"
-  run git checkout "$target"
+  run git checkout "$target" || die "$(t git_failed) $target"
+  # Для ветки одного checkout мало: он оставляет старую локальную копию.
+  if git show-ref --verify --quiet "refs/heads/$target" && git show-ref --verify --quiet "refs/remotes/origin/$target"; then
+    run git merge --ff-only "origin/$target" || die "$(t git_failed) origin/$target"
+  fi
 }
 
 update_mode() {
@@ -700,19 +852,17 @@ update_mode() {
   sync_ca_password_from_existing
   git_update_if_requested
 
-  say_step "$(t build_start)"
-  {
-    compose pull --quiet 2>/dev/null || true
-    compose up -d --build
-  } >>"$LOG_FILE" 2>&1
-  say_ok
+  build_images
+  choose_privileges
+  secure_db_password
+  start_containers
 
-  local host_ip ui_port url
+  local host_ip ui_port url healthy=true
   host_ip="$(get_env_value HOST_IP)"; [[ -n "$host_ip" ]] || host_ip="127.0.0.1"
   ui_port="$(get_env_value UI_HTTPS_PORT)"; [[ -n "$ui_port" ]] || ui_port="443"
   url="$(app_url "$host_ip" "$ui_port")"
-  wait_all_services "$url" || true
-  final_report "$url" "update" ""
+  wait_all_services "$url" || healthy=false
+  final_report "$url" "update" "$healthy"
 }
 
 backup_mode() {
@@ -726,9 +876,12 @@ backup_mode() {
 }
 
 final_report() {
-  local url="$1" mode="$2" password="${3:-}"
+  local url="$1" mode="$2" healthy="$3" password="${4:-}"
   echo
-  if [[ "$mode" == "install" ]]; then
+  if ! $healthy; then
+    printf "${C_YELLOW}${C_BOLD}⚠ %s${C_RESET}\n" "$(t not_healthy)"
+    printf "  ${C_DIM}docker compose ps; docker compose logs --tail 100${C_RESET}\n"
+  elif [[ "$mode" == "install" ]]; then
     printf "${C_GREEN}${C_BOLD}✓ %s${C_RESET}\n" "$(t install_done)"
   else
     printf "${C_GREEN}${C_BOLD}✓ %s${C_RESET}\n" "$(t update_done)"
@@ -742,9 +895,12 @@ final_report() {
   fi
   printf "  ${C_DIM}%s: %s${C_RESET}\n" "$(t full_log)" "$LOG_FILE"
   echo
-  say_warn "$(t change_password)"
-  say_warn "$(t self_signed)"
-  _log "=== install.sh finished at $(date -Is) ==="
+  if [[ "$mode" == "install" ]]; then
+    say_warn "$(t change_password)"
+    say_warn "$(t self_signed)"
+  fi
+  _log "=== install.sh finished at $(date -Is), healthy=$healthy ==="
+  if ! $healthy; then REPORTED=1; exit 1; fi
 }
 
 check_environment

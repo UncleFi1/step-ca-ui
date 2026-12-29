@@ -6,8 +6,10 @@
   </div>
   <div style="display:flex;gap:8px;align-items:center">
     <a href="/certificates" class="btn btn-ghost">← Назад</a>
+    {{if hasRole .Session.Role "manager"}}
     <a href="/download/cert/{{.Cert.ID}}" class="btn btn-ghost">CRT</a>
     {{if .Cert.KeyPath}}<a href="/download/key/{{.Cert.ID}}" class="btn btn-ghost">KEY</a>{{end}}
+    {{end}}
   </div>
 </div>
 
@@ -15,7 +17,7 @@
 <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px">
   <div class="stat-card">
     <div class="stat-label">Статус</div>
-    <div class="stat-value {{if eq .Cert.Status "active"}}ok{{else}}danger{{end}}">{{.Cert.Status}}</div>
+    <div class="stat-value {{if eq (certState .Cert) "active"}}ok{{else if eq .Cert.Status "replaced"}}warn{{else}}danger{{end}}">{{certStateLabel (certState .Cert)}}</div>
   </div>
   <div class="stat-card">
     <div class="stat-label">Осталось дней</div>
@@ -106,6 +108,12 @@
         <div class="info-key">Extended</div>
         <div class="info-val">
           {{range .Detail.ExtKeyUsage}}<span class="badge gray" style="margin:2px">{{.}}</span>{{else}}<span style="color:var(--muted)">—</span>{{end}}
+        </div>
+      </div>
+      <div class="info-row">
+        <div class="info-key">CRL</div>
+        <div class="info-val">
+          {{range .Detail.CRLURLs}}<code>{{.}}</code>{{else}}<span style="color:var(--muted)">адрес списка отзыва не указан</span>{{end}}
         </div>
       </div>
     </div>

@@ -83,6 +83,9 @@ func GetNotificationSettings(d *sql.DB) (*models.NotificationSettings, error) {
 			SMTPSecurity:    "starttls",
 		}, nil
 	}
+	if err != nil {
+		return nil, err
+	}
 	if s.ExpiryDays <= 0 {
 		s.ExpiryDays = 30
 	}
@@ -92,7 +95,7 @@ func GetNotificationSettings(d *sql.DB) (*models.NotificationSettings, error) {
 	if s.SMTPSecurity == "" {
 		s.SMTPSecurity = "starttls"
 	}
-	return s, err
+	return s, nil
 }
 
 func SaveNotificationSettings(d *sql.DB, s *models.NotificationSettings) error {
@@ -124,18 +127,18 @@ func AddNotificationLog(d *sql.DB, l *models.NotificationLog) error {
 	_, err := d.Exec(`INSERT INTO notification_log
 		(event_key,event_type,severity,title,message,success,error)
 		VALUES (NULLIF($1,''),$2,$3,$4,$5,$6,$7)
-		ON CONFLICT (event_key) DO NOTHING`,
+		ON CONFLICT (event_key) DO UPDATE SET message=EXCLUDED.message,
+			success=EXCLUDED.success, error=EXCLUDED.error, created_at=NOW()`,
 		l.EventKey, l.EventType, l.Severity, l.Title, l.Message, l.Success, l.Error)
 	return err
 }
 
-func NotificationEventExists(d *sql.DB, eventKey string) bool {
-	if eventKey == "" {
-		return false
-	}
-	var exists bool
-	_ = d.QueryRow(`SELECT EXISTS(SELECT 1 FROM notification_log WHERE event_key=$1)`, eventKey).Scan(&exists)
-	return exists
+// NotificationSent — уведомление уже дошло. Неудачные попытки не считаются:
+// иначе после одного сбоя webhook об истекающем сертификате никто бы не узнал.
+func NotificationSent(d *sql.DB, eventKey string) (bool, error) {
+	var sent bool
+	err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM notification_log WHERE event_key=$1 AND success)`, eventKey).Scan(&sent)
+	return sent, err
 }
 
 func GetNotificationLogs(d *sql.DB, limit int) ([]*models.NotificationLog, error) {
@@ -150,9 +153,10 @@ func GetNotificationLogs(d *sql.DB, limit int) ([]*models.NotificationLog, error
 	for rows.Next() {
 		l := &models.NotificationLog{}
 		if err := rows.Scan(&l.ID, &l.EventKey, &l.EventType, &l.Severity,
-			&l.Title, &l.Message, &l.Success, &l.Error, &l.CreatedAt); err == nil {
-			logs = append(logs, l)
+			&l.Title, &l.Message, &l.Success, &l.Error, &l.CreatedAt); err != nil {
+			return nil, err
 		}
+		logs = append(logs, l)
 	}
-	return logs, nil
+	return logs, rows.Err()
 }

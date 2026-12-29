@@ -14,9 +14,6 @@
   </div>
 </div>
 
-{{range .Msgs}}
-  <div class="alert {{if eq .Type "ok"}}alert-ok{{else}}alert-err{{end}}">{{.Text}}</div>
-{{end}}
 
 {{if .RecoveryCodes}}
 <div class="card security-card highlight">

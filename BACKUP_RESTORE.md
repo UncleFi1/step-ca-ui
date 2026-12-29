@@ -13,6 +13,7 @@ A complete backup must contain:
 - `step-ui-data`: provisioner password and application data.
 - `step-ui-certs`: issued certificate/key files stored by Step-CA UI.
 - `step-ui-uploads`: imported certificate files.
+- `step-ui-le-certs`: Let's Encrypt account key, certificates and private keys.
 - `manifest.json`: timestamp, version, component sizes and SHA-256 checksums.
 
 The backup contains CA private keys. Store it as a secret.
@@ -33,7 +34,11 @@ step-ca-data.tgz
 step-ui-data.tgz
 step-ui-certs.tgz
 step-ui-uploads.tgz
+step-ui-le-certs.tgz
 ```
+
+If any part cannot be saved, the UI shows an error and does not offer an
+incomplete bundle.
 
 ## Export From CLI
 
@@ -59,13 +64,13 @@ For a UI bundle:
 mkdir -p /tmp/step-ca-ui-restore-check
 tar -xzf step-ca-ui-backup-*.tgz -C /tmp/step-ca-ui-restore-check
 cd /tmp/step-ca-ui-restore-check
-sha256sum -c <(jq -r '.components[] | select(.status=="ok") | "\\(.sha256)  \\(.path)"' manifest.json)
+sha256sum -c <(jq -r '.components[] | select(.status=="ok") | "\(.sha256)  \(.path)"' manifest.json)
 ```
 
 If `jq` is not installed, inspect `manifest.json` manually and compare:
 
 ```bash
-sha256sum postgres-stepui.sql step-ca-data.tgz step-ui-data.tgz step-ui-certs.tgz step-ui-uploads.tgz
+sha256sum postgres-stepui.sql step-ca-data.tgz step-ui-data.tgz step-ui-certs.tgz step-ui-uploads.tgz step-ui-le-certs.tgz
 ```
 
 ## Restore On A Clean Server
@@ -87,6 +92,7 @@ sudo docker volume rm \
   step-ca-ui_step-ui-data \
   step-ca-ui_step-ui-certs \
   step-ca-ui_step-ui-uploads \
+  step-ca-ui_step-ui-le-certs \
   step-ca-ui_step-ui-ssl 2>/dev/null || true
 ```
 
@@ -105,6 +111,7 @@ sudo docker volume create step-ca-ui_step-ca-data
 sudo docker volume create step-ca-ui_step-ui-data
 sudo docker volume create step-ca-ui_step-ui-certs
 sudo docker volume create step-ca-ui_step-ui-uploads
+sudo docker volume create step-ca-ui_step-ui-le-certs
 
 restore_volume() {
   volume="$1"
@@ -117,7 +124,11 @@ restore_volume step-ca-ui_step-ca-data step-ca-data.tgz
 restore_volume step-ca-ui_step-ui-data step-ui-data.tgz
 restore_volume step-ca-ui_step-ui-certs step-ui-certs.tgz
 restore_volume step-ca-ui_step-ui-uploads step-ui-uploads.tgz
+restore_volume step-ca-ui_step-ui-le-certs step-ui-le-certs.tgz
 ```
+
+Bundles made by version 1.7.0 or older have no `step-ui-le-certs.tgz`: skip its
+line. Let's Encrypt certificates then have to be issued again.
 
 Start PostgreSQL first and restore the database:
 
@@ -162,6 +173,7 @@ backups/manual-YYYYMMDD_HHMMSS/
     ├── step-ca-ui_step-ca-data.tgz
     ├── step-ca-ui_step-ui-certs.tgz
     ├── step-ca-ui_step-ui-data.tgz
+    ├── step-ca-ui_step-ui-le-certs.tgz
     ├── step-ca-ui_step-ui-ssl.tgz
     └── step-ca-ui_step-ui-uploads.tgz
 ```

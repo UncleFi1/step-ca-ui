@@ -97,7 +97,7 @@ sudo ./install.sh --mode update --lang ru
 **Программное обеспечение:**
 - Linux kernel 4.4+ (Ubuntu 20.04+, Debian 11+, CentOS Stream 9+, Rocky 9+, Alma 9+)
 - Docker Engine 20.10+ с плагином Compose v2+
-- Открытые порты: `443/tcp` (HTTPS UI), опционально `9000/tcp` (API step-ca)
+- Открытые порты: `443/tcp` (HTTPS UI), `9080/tcp` (список отзыва CRL, HTTP), опционально `9443/tcp` (API step-ca)
 
 > Не тестировано, но должно работать: macOS / Windows через Docker Desktop (только для разработки). \
 > **Не поддерживается:** shared hosting без Docker, Raspberry Pi Zero (мало RAM).
@@ -124,12 +124,13 @@ sudo ./install.sh --mode update --lang ru
                   SQL ◄──────┘     └──────► HTTPS API
                              │     │
                           ┌──▼──┐ ┌▼──────────┐
-                          │ pg  │ │ step-ca   │  порт 9000
+                          │ pg  │ │ step-ca   │  порт 9443
                           │ 16  │ │ (PKI)     │
                           └─────┘ └───────────┘
 
    step-ui наружу :443  →  внутри редирект на :8443
-   step-ca наружу :9000 →  по умолчанию закрыт от внешней сети
+   step-ca наружу :9443 →  API step-ca
+   step-ca наружу :9080 →  только список отзыва (CRL)
 ```
 
 ## Роли
@@ -148,8 +149,12 @@ sudo ./install.sh --mode update --lang ru
 - ✅ **Rate limiting** — 5 неудачных попыток входа → блокировка IP на 15 минут
 - ✅ **Security headers** — CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, опциональный HSTS
 - ✅ **Таймаут сессии** — 8 часов, скользящий
-- ✅ **Журнал входов** — каждая попытка с IP и User-Agent
+- ✅ **Журнал входов** — каждая попытка с IP и User-Agent, сохраняется и после удаления пользователя
+- ✅ **Список отзыва (CRL)** — включён, его адрес записывается в каждый новый сертификат
+- ✅ **Без privileged** — контейнеры работают с обычными правами Docker
 - ✅ **Self-signed TLS** — генерируется при первом запуске, валидность 10 лет
+- ✅ **Свой пароль при первом входе** — с паролем от установщика или администратора открывается только страница его смены
+- ✅ **Сложные пароли** — от 12 символов: заглавная и строчная буквы, цифра, спецсимвол; без логина и распространённых слов
 - ✅ **Хэширование паролей** — bcrypt для новых/изменённых паролей, прозрачная миграция legacy SHA-256 при следующем успешном входе
 
 > 🔒 **Совет для production:** поставьте step-ui за reverse proxy (Caddy/nginx) с настоящим TLS-сертификатом, ограничьте доступ через VPN/Tailscale, регулярно бэкапьте том `step-ca-data`.
@@ -161,13 +166,18 @@ sudo ./install.sh --mode update --lang ru
 ```env
 HOST_IP=192.168.1.100              # SAN в self-signed серте; DNS-имя для step-ca
 UI_HTTPS_PORT=443                  # внешний HTTPS-порт
+CRL_HTTP_PORT=9080                 # порт, с которого клиенты скачивают список отзыва
+STEPCA_CRL_ENABLED=true            # false выключает список отзыва
+STEPCA_CRL_URL=                    # адрес списка в сертификатах, по умолчанию http://HOST_IP:CRL_HTTP_PORT/1.0/crl
 PROVISIONER=admin                  # идентификатор provisioner'а step-ca
 CA_PASSWORD=<сгенерировано>        # пароль provisioner'а step-ca
 STEP_CA_IMAGE=smallstep/step-ca:0.30.2 # закреплённый step-ca image
 SECRET_KEY=<сгенерировано>         # ключ подписи сессий и CSRF
 SESSION_SECURE=true                # secure cookie сессии для HTTPS
 ENABLE_HSTS=false                  # включайте только с доверенным TLS-сертификатом
-POSTGRES_PASSWORD=<сгенерировано>  # пароль базы
+TRUSTED_PROXIES=                   # IP или подсети вашего reverse proxy, если он есть
+PUBLIC_URL=                        # адрес для ссылок в письмах, по умолчанию https://HOST_IP:UI_HTTPS_PORT
+POSTGRES_PASSWORD=<сгенерировано>  # пароль базы, меняется через rotate-db-password.sh
 TZ=UTC                             # часовой пояс контейнеров
 STEPCA_DEFAULT_TLS_CERT_DURATION=8760h
 STEPCA_MAX_TLS_CERT_DURATION=87600h
@@ -211,13 +221,62 @@ sudo ./install.sh --mode backup --lang ru
 </details>
 
 <details>
+<summary><b>Как сменить пароль PostgreSQL?</b></summary>
+
+PostgreSQL запоминает пароль при первом запуске, поэтому правки `.env` мало: база останется со старым. Сначала проверьте, что всё готово:
+
+```bash
+sudo bash ./rotate-db-password.sh --check
+```
+Затем смените пароль:
+```bash
+sudo bash ./rotate-db-password.sh
+```
+Скрипт создаёт случайный пароль, записывает его в базу и в `.env` и перезапускает `step-ui` (интерфейс недоступен до минуты). Если `step-ui` не поднимется, прежний пароль вернётся. Обновление через `install.sh` само меняет пароль, если в `.env` он из примеров проекта.
+</details>
+
+<details>
+<summary><b>Как клиенты узнают об отзыве сертификата?</b></summary>
+
+`step-ca` публикует список отзыва (CRL) по адресу `http://HOST_IP:9080/1.0/crl` и записывает этот адрес в каждый новый сертификат. Откройте порт `9080/tcp` для клиентов.
+
+- Список обновляется сразу после отзыва, но клиенты хранят скачанную копию до суток.
+- Проверяет ли клиент CRL, зависит от него самого. Браузеры часто этого не делают, а в nginx, OpenVPN и подобных проверку включают вручную.
+- В сертификатах, выпущенных до включения CRL, адреса списка нет. Перевыпустите их, если отзыв для них важен.
+- При смене `HOST_IP` старые сертификаты продолжат ссылаться на прежний адрес. Чтобы этого избежать, задайте в `STEPCA_CRL_URL` DNS-имя.
+- Если у provisioner'а свой шаблон сертификата, он не меняется: добавьте в него `"crlDistributionPoints"` сами.
+
+Состояние списка видно на странице `Админ-панель → Целостность CA`.
+</details>
+
+<details>
+<summary><b>Установщик пишет, что контейнеры работают в режиме privileged</b></summary>
+
+Так бывает, когда Docker запущен внутри LXC, обычно в Proxmox: новые версии runc не могут запустить там обычный контейнер (`open sysctl net.ipv4.ip_unprivileged_port_start: permission denied`). Установщик замечает это и подключает `docker-compose.privileged.yml`, чтобы система продолжала работать.
+
+`privileged` даёт контейнеру почти полный доступ к хосту, поэтому лучше устранить причину: обновите Proxmox и пакет `lxc-pve` или перенесите Docker в виртуальную машину. Подробности в [обсуждении на форуме Proxmox](https://forum.proxmox.com/threads/docker-inside-lxc-net-ipv4-ip_unprivileged_port_start-error.175437/). Затем запустите обновление ещё раз, и установщик сам вернёт обычный режим.
+
+Другая ошибка в LXC — `Could not check if docker-default AppArmor profile was loaded`, при сборке `unable to apply apparmor profile`. Docker пытается загрузить профиль AppArmor, а изнутри LXC это запрещено. Здесь `privileged` не нужен, сообщите Docker, что он работает внутри контейнера:
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d
+printf '[Service]\nEnvironment=container=lxc\n' | sudo tee /etc/systemd/system/docker.service.d/10-lxc.conf
+sudo systemctl daemon-reload && sudo systemctl restart docker
+```
+
+Если вы запускаете `docker compose` без установщика, добавьте в `.env`:
+```env
+COMPOSE_FILE=docker-compose.yml:docker-compose.privileged.yml
+```
+</details>
+
+<details>
 <summary><b>Как сбросить пароль admin'а?</b></summary>
 
 ```bash
 sudo docker compose exec postgres psql -U stepui -d stepui -c \
-  "UPDATE users SET password_hash = encode(sha256('newpass'::bytea), 'hex') WHERE username='admin';"
+  "UPDATE users SET password_hash = encode(sha256('newpass'::bytea), 'hex'), must_change_password = true WHERE username='admin';"
 ```
-Войдите как `admin` / `newpass` и сразу смените пароль через интерфейс.
+Войдите как `admin` / `newpass`, система сразу попросит задать свой пароль.
 Legacy SHA-256 значение принимается для восстановления и после входа перехэшируется в bcrypt.
 </details>
 
@@ -231,6 +290,8 @@ Legacy SHA-256 значение принимается для восстанов
 <summary><b>Можно поставить за Cloudflare / Caddy / nginx?</b></summary>
 
 Да. Направьте reverse proxy на `step-ui:8443` (HTTPS upstream) либо переключите step-ui на чистый HTTP и обрабатывайте TLS на прокси. Не забудьте передавать `X-Forwarded-Proto: https`, иначе step-ui будет генерировать неверные URL.
+
+Укажите адрес прокси в `TRUSTED_PROXIES` (IP или подсети через запятую). Без этого step-ui не верит заголовку `X-Forwarded-For`, видит всех пользователей под адресом прокси, и блокировка за неудачные входы сработает сразу для всех.
 </details>
 
 <details>
@@ -240,6 +301,15 @@ Legacy SHA-256 значение принимается для восстанов
 sudo ./install.sh --mode update --lang ru
 ```
 Режим обновления сначала создаёт бэкап, сохраняет текущие Docker volumes, при необходимости переключается на выбранный тег и запускает миграции автоматически при старте. Перед обновлением всегда смотрите [release notes](https://github.com/UncleFi1/step-ca-ui/releases) — мажорные версии могут содержать breaking changes.
+
+**Если вы выпускали сертификаты Let's Encrypt в версии 1.7.0 или старше:** они лежат внутри контейнера и пропадут при его пересоздании. До обновления скопируйте их:
+```bash
+sudo docker cp step-ui:/opt/step-ui/le-certs ./le-certs-old
+```
+После обновления верните в новый volume, а затем удалите копию — в ней закрытые ключи:
+```bash
+sudo docker cp ./le-certs-old/. step-ui:/opt/step-ui/le-certs/
+```
 </details>
 
 ## Участие в разработке
@@ -264,7 +334,9 @@ go run .  # нужны запущенные postgres + step-ca
 .
 ├── docker-compose.yml         # 3 сервиса: postgres, step-ca, step-ui
 ├── .env.example               # шаблон конфигурации
+├── docker-compose.privileged.yml # запасной режим для Docker внутри LXC
 ├── install.sh                 # установщик в одну команду
+├── rotate-db-password.sh      # смена пароля PostgreSQL
 ├── LICENSE                    # GPL-3.0
 ├── README.md                  # английская версия
 ├── README.ru.md               # этот файл (русская)

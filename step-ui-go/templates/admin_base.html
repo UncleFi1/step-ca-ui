@@ -140,6 +140,9 @@
       <span>Защищённая зона администратора. Критичные действия фиксируются в журнале.</span>
     </div>
 
+    {{range .Msgs}}
+    <div class="alert {{if eq .Type "ok"}}alert-ok{{else}}alert-err{{end}}">{{.Text}}</div>
+    {{end}}
     {{template "content" .}}
   </main>
 </div>

@@ -15,12 +15,9 @@ import (
 	"net/http"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	appdb "step-ui/db"
 	"step-ui/models"
 )
 
@@ -46,6 +43,7 @@ type CertDetail struct {
 	IPAddresses     []string
 	KeyUsage        []string
 	ExtKeyUsage     []string
+	CRLURLs         []string
 }
 
 type CertValidation struct {
@@ -55,8 +53,7 @@ type CertValidation struct {
 }
 
 func (h *Handler) CertificateDetails(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
-	c, _ := appdb.GetCert(h.db, id)
+	c := h.certFromURL(r)
 	if c == nil {
 		http.NotFound(w, r)
 		return
@@ -81,7 +78,11 @@ func (h *Handler) buildCertDetail(c *models.Certificate) (*CertDetail, []CertVal
 		add("Certificate file", "err", err.Error())
 		return nil, checks
 	}
-	add("Certificate file", "ok", c.CertPath)
+	if cert.SerialNumber.String() != c.Serial {
+		add("Certificate file", "warn", c.CertPath+" уже содержит другой сертификат, ниже показан он")
+	} else {
+		add("Certificate file", "ok", c.CertPath)
+	}
 
 	now := time.Now()
 	if now.Before(cert.NotBefore) {
@@ -89,7 +90,7 @@ func (h *Handler) buildCertDetail(c *models.Certificate) (*CertDetail, []CertVal
 	} else if now.After(cert.NotAfter) {
 		add("Validity window", "err", "certificate is expired")
 	} else if cert.NotAfter.Sub(now) <= 30*24*time.Hour {
-		add("Validity window", "warn", fmt.Sprintf("expires in %d days", int(time.Until(cert.NotAfter).Hours()/24)))
+		add("Validity window", "warn", fmt.Sprintf("expires in %d days", daysLeftVal(&cert.NotAfter)))
 	} else {
 		add("Validity window", "ok", fmt.Sprintf("valid until %s", cert.NotAfter.Format("2006-01-02 15:04")))
 	}
@@ -130,13 +131,14 @@ func (h *Handler) buildCertDetail(c *models.Certificate) (*CertDetail, []CertVal
 		Fingerprint256:  sha256fp,
 		NotBefore:       cert.NotBefore,
 		NotAfter:        cert.NotAfter,
-		DaysLeft:        int(time.Until(cert.NotAfter).Hours() / 24),
+		DaysLeft:        daysLeftVal(&cert.NotAfter),
 		PublicKey:       publicKeyLabel(cert),
 		Signature:       cert.SignatureAlgorithm.String(),
 		DNSNames:        append([]string{}, cert.DNSNames...),
 		IPAddresses:     ipStrings(cert.IPAddresses),
 		KeyUsage:        keyUsageLabels(cert.KeyUsage),
 		ExtKeyUsage:     extKeyUsageLabels(cert.ExtKeyUsage),
+		CRLURLs:         cert.CRLDistributionPoints,
 	}
 	sort.Strings(detail.DNSNames)
 	sort.Strings(detail.IPAddresses)
@@ -165,13 +167,27 @@ func validateKeyPair(cert *x509.Certificate, keyPath string) error {
 	if err != nil {
 		return fmt.Errorf("%s is not readable: %w", keyPath, err)
 	}
-	block, _ := pem.Decode(raw)
-	if block == nil {
-		return fmt.Errorf("%s does not contain a PEM private key", keyPath)
+	return keyMatches(cert, raw)
+}
+
+// keyMatches проверяет, что PEM-ключ подходит к сертификату.
+func keyMatches(cert *x509.Certificate, raw []byte) error {
+	var block *pem.Block
+	for {
+		// Перед ключом может стоять другой блок, например EC PARAMETERS.
+		if block, raw = pem.Decode(raw); block == nil {
+			return fmt.Errorf("no PEM private key in the file")
+		}
+		if strings.HasSuffix(block.Type, "PRIVATE KEY") {
+			break
+		}
+	}
+	if block.Type == "ENCRYPTED PRIVATE KEY" || block.Headers["DEK-Info"] != "" {
+		return fmt.Errorf("private key is encrypted, remove the passphrase first")
 	}
 	key, err := parsePrivateKey(block.Bytes)
 	if err != nil {
-		return fmt.Errorf("%s is not a supported private key: %w", keyPath, err)
+		return err
 	}
 	if !publicKeysEqual(cert.PublicKey, key.Public()) {
 		return fmt.Errorf("private key does not match certificate public key")

@@ -20,7 +20,6 @@
           <select name="provider" id="provSelect" onchange="showSettings(this.value)">
             <option value="http01"     {{if eq .LESettings.Provider "http01"}}selected{{end}}>HTTP-01</option>
             <option value="cloudflare" {{if eq .LESettings.Provider "cloudflare"}}selected{{end}}>DNS-01 &mdash; Cloudflare</option>
-            <option value="route53"    {{if eq .LESettings.Provider "route53"}}selected{{end}}>DNS-01 &mdash; AWS Route53</option>
           </select>
         </div>
 
@@ -30,40 +29,19 @@
           <div style="font-size:11px;color:var(--accent);margin-bottom:10px;font-weight:600">Cloudflare DNS</div>
           <div class="form-full">
             <label>API Token</label>
-            <input type="password" name="cf_token" placeholder="Cloudflare API Token"
-              value="{{if .LESettings}}{{.LESettings.CFToken}}{{end}}">
-            <div style="font-size:10px;color:var(--muted);margin-top:4px">Permissions: Zone &mdash; DNS &mdash; Edit</div>
+            <input type="password" name="cf_token" autocomplete="new-password"
+              placeholder="{{if .LESettings.CFToken}}сохранён, оставьте пустым, чтобы не менять{{else}}Cloudflare API Token{{end}}">
+            <div style="font-size:10px;color:var(--muted);margin-top:4px">Права токена: Zone &mdash; DNS &mdash; Edit и Zone &mdash; Zone &mdash; Read</div>
           </div>
+          {{if .LESettings.CFToken}}
           <div class="form-full">
-            <label>Zone ID (опционально)</label>
-            <input type="text" name="cf_zone_id" placeholder="Cloudflare Zone ID"
-              value="{{if .LESettings}}{{.LESettings.CFZoneID}}{{end}}">
+            <label style="display:flex;align-items:center;gap:8px;text-transform:none;font-size:12px;font-weight:500;color:var(--text)">
+              <input type="checkbox" name="cf_token_clear" style="width:auto">
+              Удалить сохранённый токен
+            </label>
           </div>
+          {{end}}
         </div>
-
-        <!-- Route53 -->
-        <div id="r53Settings" style="display:none">
-          <hr style="border-color:var(--border);margin:12px 0">
-          <div style="font-size:11px;color:var(--warn);margin-bottom:10px;font-weight:600">AWS Route53</div>
-          <div class="form-row">
-            <div>
-              <label>Access Key ID</label>
-              <input type="text" name="r53_key_id" placeholder="AKIAIOSFODNN7EXAMPLE"
-                value="{{if .LESettings}}{{.LESettings.R53KeyID}}{{end}}">
-            </div>
-            <div>
-              <label>Region</label>
-              <input type="text" name="r53_region" placeholder="us-east-1"
-                value="{{if .LESettings}}{{.LESettings.R53Region}}{{end}}">
-            </div>
-          </div>
-          <div class="form-full">
-            <label>Secret Access Key</label>
-            <input type="password" name="r53_secret" placeholder="AWS Secret Access Key"
-              value="{{if .LESettings}}{{.LESettings.R53SecretKey}}{{end}}">
-          </div>
-        </div>
-
         <button type="submit" class="btn" style="margin-top:8px;padding:10px 22px;font-weight:600">Сохранить настройки</button>
       </form>
     </div>
@@ -72,9 +50,8 @@
 
 <script>
 function showSettings(v){
-  document.getElementById('cfSettings').style.display  = v==='cloudflare' ? 'block' : 'none';
-  document.getElementById('r53Settings').style.display = v==='route53'   ? 'block' : 'none';
+  document.getElementById('cfSettings').style.display = v==='cloudflare' ? 'block' : 'none';
 }
-showSettings('{{if .LESettings}}{{.LESettings.Provider}}{{else}}http01{{end}}');
+showSettings(document.getElementById('provSelect').value);
 </script>
 {{end}}

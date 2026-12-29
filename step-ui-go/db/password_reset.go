@@ -47,28 +47,41 @@ func GetValidPasswordResetToken(d *sql.DB, tokenHash string) (*models.PasswordRe
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
 	if usedAt.Valid {
 		t.UsedAt = &usedAt.Time
 	}
-	return t, err
+	return t, nil
 }
 
-func MarkPasswordResetTokenUsed(d *sql.DB, id int) error {
-	_, err := d.Exec(`UPDATE password_reset_tokens SET used_at=NOW()
+// MarkPasswordResetTokenUsed гасит ссылку. false — по ней пароль уже сменили.
+func MarkPasswordResetTokenUsed(d *sql.DB, id int) (bool, error) {
+	res, err := d.Exec(`UPDATE password_reset_tokens SET used_at=NOW()
 		WHERE id=$1 AND used_at IS NULL`, id)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
+// GetUserByLoginOrEmail предпочитает точное совпадение логина: чужой логин,
+// вписанный другим пользователем как email, не должен перехватить сброс.
 func GetUserByLoginOrEmail(d *sql.DB, identifier string) (*models.User, error) {
 	u := &models.User{}
 	err := d.QueryRow(`SELECT id,username,password_hash,role,is_active,created_at,last_login,last_ip,
 		COALESCE(display_name,''),COALESCE(email,''),COALESCE(theme,'dark'),
 		COALESCE(totp_enabled,false),COALESCE(totp_secret,''),COALESCE(totp_pending_secret,'')
-		FROM users WHERE username=$1 OR lower(email)=lower($1) LIMIT 1`, identifier).
+		FROM users WHERE username=$1 OR lower(email)=lower($1) ORDER BY (username=$1) DESC, id LIMIT 1`, identifier).
 		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.IsActive, &u.CreatedAt, &u.LastLogin, &u.LastIP,
 			&u.DisplayName, &u.Email, &u.Theme, &u.TOTPEnabled, &u.TOTPSecret, &u.TOTPPendingSecret)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return u, err
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
 }

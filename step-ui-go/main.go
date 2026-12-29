@@ -22,6 +22,7 @@ import (
 	"step-ui/handlers"
 	"step-ui/le"
 	mw "step-ui/middleware"
+	"step-ui/models"
 	"strings"
 )
 
@@ -108,6 +109,9 @@ func main() {
 	cfg := config.Load()
 
 	// ─── Database ────────────────────────────────────────────────────────────
+	if cfg.DefaultDBPassword() {
+		log.Printf("WARNING: PostgreSQL uses a password published in the project, run on the server: sudo bash ./rotate-db-password.sh")
+	}
 	conn, err := appdb.Connect(cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("Cannot connect to database: %v", err)
@@ -128,6 +132,9 @@ func main() {
 	}
 
 	// ─── Sessions ────────────────────────────────────────────────────────────
+	if replaced, err := cfg.EnsureSecretKey("/opt/step-ui/data"); replaced {
+		log.Printf("[!] SECRET_KEY is empty or taken from the example: a random key from /opt/step-ui/data/session_key is used, err=%v", err)
+	}
 	hashKey := sha256.Sum256([]byte(cfg.SecretKey))
 	blockKey := sha256.Sum256([]byte(cfg.SecretKey + "_block"))
 	store := sessions.NewCookieStore(hashKey[:], blockKey[:16])
@@ -149,7 +156,10 @@ func main() {
 	// ─── Router ──────────────────────────────────────────────────────────────
 	r := chi.NewRouter()
 	r.Use(chiMiddleware.Recoverer)
-	r.Use(chiMiddleware.RealIP)
+	// Предел на тело запроса: проверка CSRF разбирает форму ещё до входа, и без
+	// него любой мог бы заполнить диск временными файлами.
+	r.Use(chiMiddleware.RequestSize(10 << 20))
+	r.Use(mw.ClientIP(mw.ParseTrustedProxies(cfg.TrustedProxies)))
 	r.Use(mw.SecurityHeaders(cfg.EnableHSTS))
 
 	// Публичные маршруты
@@ -163,7 +173,12 @@ func main() {
 
 	// Авторизованные маршруты
 	r.Group(func(r chi.Router) {
-		r.Use(mw.RequireLogin(store))
+		r.Use(mw.RequireLogin(store, func(id int) (*models.User, error) {
+			return appdb.GetUserByID(conn, id)
+		}))
+
+		r.Get(mw.ChangePasswordPath, h.ChangePasswordGet)
+		r.Post(mw.ChangePasswordPath, h.ChangePasswordPost)
 
 		r.Get("/", h.Home)
 		r.Get("/dashboard", h.Dashboard)
@@ -188,7 +203,7 @@ func main() {
 			r.Use(mw.RequireRole("manager", store))
 			r.Get("/issue", h.IssueGet)
 			r.Post("/issue", h.IssuePost)
-			r.Get("/renew/{id}", h.Renew)
+			r.Post("/renew/{id}", h.Renew)
 			r.Get("/import", h.ImportGet)
 			r.Post("/import", h.ImportPost)
 			r.Get("/download/cert/{id}", h.DownloadCert)
@@ -198,7 +213,7 @@ func main() {
 		// Отзыв (admin)
 		r.Group(func(r chi.Router) {
 			r.Use(mw.RequireRole("admin", store))
-			r.Get("/revoke/{id}", h.Revoke)
+			r.Post("/revoke/{id}", h.Revoke)
 		})
 
 		// Управление пользователями (admin)
@@ -253,8 +268,10 @@ func main() {
 	// ─── Static files ─────────────────────────────────────────────────────────
 	r.Handle("/static/*", http.StripPrefix("/static/", staticHandlerWithMIME("static")))
 	// ─── Start server ─────────────────────────────────────────────────────────
-	for _, dir := range []string{cfg.CertsDir, cfg.UploadDir, "/opt/step-ui/ssl", "/opt/step-ui/data"} {
-		os.MkdirAll(dir, 0755)
+	for _, dir := range []string{cfg.CertsDir, cfg.UploadDir, le.LEDirectory, "/opt/step-ui/ssl", "/opt/step-ui/data"} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			log.Printf("cannot create %s: %v", dir, err)
+		}
 	}
 
 	// // temp_users_expire_ticker
@@ -262,20 +279,27 @@ func main() {
 		t := time.NewTicker(60 * time.Second)
 		defer t.Stop()
 		for range t.C {
-			if n, err := appdb.ExpireOverdueTempUsers(conn); err == nil && n > 0 {
+			if n, err := appdb.ExpireOverdueTempUsers(conn); err != nil {
+				log.Printf("temp-users: %v", err)
+			} else if n > 0 {
 				log.Printf("temp-users: expired %d account(s)", n)
 			}
 		}
 	}()
 
-	addr := fmt.Sprintf("0.0.0.0:%d", cfg.Port)
+	srv := &http.Server{
+		Addr:      fmt.Sprintf("0.0.0.0:%d", cfg.Port),
+		Handler:   r,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		// Общего предела на ответ нет: выгрузка бэкапа может идти долго.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
 	if _, err := os.Stat(cfg.SSLCert); err == nil {
-		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-		srv := &http.Server{Addr: addr, Handler: r, TLSConfig: tlsCfg}
 		fmt.Printf("[*] Starting Step-CA UI (HTTPS) on port %d\n", cfg.Port)
 		log.Fatal(srv.ListenAndServeTLS(cfg.SSLCert, cfg.SSLKey))
 	} else {
 		fmt.Printf("[!] SSL cert not found, starting HTTP on port %d\n", cfg.Port)
-		log.Fatal(http.ListenAndServe(addr, r))
+		log.Fatal(srv.ListenAndServe())
 	}
 }

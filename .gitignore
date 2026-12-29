@@ -1,6 +1,10 @@
 # Секреты
 .env
+.env.*
+!.env.example
 *.env.local
+credentials.txt
+le-certs-old/
 
 # Бинарники Go
 step-ui-go/step-ui

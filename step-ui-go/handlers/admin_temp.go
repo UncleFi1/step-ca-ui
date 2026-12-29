@@ -14,7 +14,7 @@ import (
 
 // AdminUsersTempGet — страница списка временных пользователей.
 func (h *Handler) AdminUsersTempGet(w http.ResponseWriter, r *http.Request) {
-	users, _ := appdb.ListTempUsers(h.db)
+	users, err := appdb.ListTempUsers(h.db)
 
 	// Формируем view-model: предрассчитанный статус и отформатированные даты
 	type tempUserVM struct {
@@ -52,6 +52,7 @@ func (h *Handler) AdminUsersTempGet(w http.ResponseWriter, r *http.Request) {
 		vms = append(vms, vm)
 	}
 	data := h.base(w, r, "admin_users_temp")
+	h.showDBError(data, err)
 	scheme := "https"
 	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
 		scheme = "http"
@@ -60,7 +61,6 @@ func (h *Handler) AdminUsersTempGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data["LoginURL"] = scheme + "://" + r.Host + "/login"
-	data["Flashes"] = h.popFlash(w, r)
 	data["Users"] = vms
 	data["Now"] = time.Now()
 
@@ -79,11 +79,14 @@ func (h *Handler) AdminUsersTempGet(w http.ResponseWriter, r *http.Request) {
 			}
 			// Удалим cookie сразу после показа
 			http.SetCookie(w, &http.Cookie{
-				Name:    "new_temp_cred",
-				Value:   "",
-				Path:    "/",
-				Expires: time.Unix(0, 0),
-				MaxAge:  -1,
+				Name:     "new_temp_cred",
+				Value:    "",
+				Path:     "/admin/users-temp",
+				Expires:  time.Unix(0, 0),
+				MaxAge:   -1,
+				HttpOnly: true,
+				Secure:   h.cfg.SessionSecure,
+				SameSite: http.SameSiteLaxMode,
 			})
 		}
 	}
@@ -145,7 +148,7 @@ func (h *Handler) AdminUsersTempPost(w http.ResponseWriter, r *http.Request) {
 	hash := security.HashPassword(password)
 	id, err := appdb.CreateTempUser(h.db, username, hash, role, expiresAt, note)
 	if err != nil {
-		h.flash(w, r, "err", "Не удалось создать пользователя: "+err.Error())
+		h.saveFailed(w, r, err)
 		http.Redirect(w, r, "/admin/users-temp", http.StatusSeeOther)
 		return
 	}
@@ -154,9 +157,10 @@ func (h *Handler) AdminUsersTempPost(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "new_temp_cred",
 		Value:    username + "|" + password,
-		Path:     "/",
+		Path:     "/admin/users-temp",
 		MaxAge:   120, // 2 минуты
 		HttpOnly: true,
+		Secure:   h.cfg.SessionSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"os"
 	"os/exec"
@@ -76,6 +75,11 @@ func (h *Handler) preflight(ctx context.Context) ([]HealthCheck, HealthSummary) 
 	} else {
 		add("PostgreSQL", "ok", "database connection is alive", true)
 	}
+	if h.cfg.DefaultDBPassword() {
+		add("PostgreSQL password", "err", "the password is published in the project, run on the server: sudo bash ./rotate-db-password.sh", true)
+	} else {
+		add("PostgreSQL password", "ok", "own password is set", true)
+	}
 
 	if out, err := runCheck(ctx, 5*time.Second, "step", "ca", "health", "--ca-url", h.cfg.CAURL, "--root", h.cfg.RootCert); err != nil {
 		add("Step-CA API", "err", cleanCheckOutput(out, err), true)
@@ -93,6 +97,7 @@ func (h *Handler) preflight(ctx context.Context) ([]HealthCheck, HealthSummary) 
 
 	h.checkCAConfig(&checks)
 	h.checkCAChain(&checks)
+	h.checkCRL(ctx, &checks)
 	h.checkProvisionerPasswordSync(&checks)
 	h.checkStepCAImagePin(&checks)
 	h.checkDisk(&checks, h.cfg.CertsDir)
@@ -120,6 +125,7 @@ func (h *Handler) caIntegrity(ctx context.Context) ([]HealthCheck, HealthSummary
 
 	h.checkCAChain(&checks)
 	h.checkCAConfig(&checks)
+	h.checkCRL(ctx, &checks)
 	h.checkProvisionerPasswordSync(&checks)
 	h.checkStepCAImagePin(&checks)
 
@@ -165,7 +171,7 @@ func (h *Handler) checkDir(checks *[]HealthCheck, name, path string, critical bo
 }
 
 func (h *Handler) checkCAConfig(checks *[]HealthCheck) {
-	caConfig := filepath.Join(filepath.Dir(filepath.Dir(h.cfg.RootCert)), "config", "ca.json")
+	caConfig := h.caConfigPath()
 	raw, err := os.ReadFile(caConfig)
 	if err != nil {
 		*checks = append(*checks, HealthCheck{Name: "CA config", Status: "warn", Detail: caConfig + " is not readable: " + err.Error(), Critical: false})
@@ -246,14 +252,7 @@ func readPEMCert(path string) (*x509.Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s is not readable: %w", path, err)
 	}
-	block, _ := pem.Decode(raw)
-	if block == nil {
-		return nil, fmt.Errorf("%s does not contain a PEM block", path)
-	}
-	if block.Type != "CERTIFICATE" {
-		return nil, fmt.Errorf("%s contains PEM block %q, expected CERTIFICATE", path, block.Type)
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
+	cert, err := parsePEMCert(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s is not a valid certificate: %w", path, err)
 	}

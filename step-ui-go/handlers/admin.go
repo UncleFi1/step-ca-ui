@@ -3,6 +3,8 @@ package handlers
 import (
 	"net/http"
 	"time"
+
+	appdb "step-ui/db"
 )
 
 // AdminStats — сводные счётчики для /admin.
@@ -46,12 +48,12 @@ func (h *Handler) AdminGet(w http.ResponseWriter, r *http.Request) {
 
 	_ = h.db.QueryRow(`
 		SELECT COUNT(*) FROM auth_log
-		WHERE success = true
+		WHERE ` + appdb.LoginEvent + `
 		  AND created_at > NOW() - INTERVAL '24 hours'
 	`).Scan(&s.LoginsToday)
 	_ = h.db.QueryRow(`
 		SELECT COUNT(*) FROM auth_log
-		WHERE success = false
+		WHERE ` + appdb.FailedLoginEvent + `
 		  AND created_at > NOW() - INTERVAL '24 hours'
 	`).Scan(&s.FailedLogins)
 
@@ -61,7 +63,7 @@ func (h *Handler) AdminGet(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(ip, '—')       AS ip,
 		       created_at
 		FROM auth_log
-		WHERE success = true
+		WHERE ` + appdb.LoginEvent + `
 		ORDER BY created_at DESC
 		LIMIT 10
 	`)

@@ -17,6 +17,9 @@ type User struct {
 	TOTPEnabled       bool
 	TOTPSecret        string
 	TOTPPendingSecret string
+	ExpiresAt         *time.Time // только у временных пользователей
+	// MustChangePassword — пароль выдан, а не выбран: до смены никуда не пускаем.
+	MustChangePassword bool
 }
 
 type AuthLog struct {

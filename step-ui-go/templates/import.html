@@ -134,7 +134,7 @@
           <span class="path-prefix">/</span>
           <input type="text" name="cert_path" id="manCrtPath" placeholder="opt/step-ui/certs/my-cert/certificate.crt" required autocomplete="off">
         </div>
-        <div class="input-hint">Абсолютный путь до файла на сервере</div>
+        <div class="input-hint">Файл должен лежать в /opt/step-ui/certs</div>
       </div>
 
       <div class="form-full">
@@ -143,7 +143,7 @@
           <span class="path-prefix">/</span>
           <input type="text" name="key_path" id="manKeyPath" placeholder="opt/step-ui/certs/my-cert/private.key" autocomplete="off">
         </div>
-        <div class="input-hint">Если ключ хранится отдельно</div>
+        <div class="input-hint">Если ключ хранится отдельно, тоже в /opt/step-ui/certs</div>
       </div>
 
       <button type="submit" class="btn" style="padding:10px 24px;font-weight:600">Импортировать</button>

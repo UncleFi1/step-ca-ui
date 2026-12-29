@@ -92,7 +92,11 @@ fi
 # Detect what IP it ended up using
 HOST_IP=$(grep '^HOST_IP=' .env | cut -d= -f2)
 [[ -n "$HOST_IP" ]] || { echo "${R}Cannot detect HOST_IP from .env${X}"; exit 1; }
-echo "  ${G}✓${X} install.sh completed, HOST_IP=$HOST_IP"
+UI_PORT=$(grep '^UI_HTTPS_PORT=' .env | cut -d= -f2)
+UI_URL="https://${HOST_IP}:${UI_PORT:-443}"
+CRL_PORT=$(grep '^CRL_HTTP_PORT=' .env | cut -d= -f2)
+CRL_CHECK_URL="http://${HOST_IP}:${CRL_PORT:-9080}/1.0/crl"
+echo "  ${G}✓${X} install.sh completed, URL=$UI_URL"
 
 # ── 4. probe endpoints ────────────────────────────────────────────────────────
 echo
@@ -102,33 +106,38 @@ echo "${B}▸ [4/5] Probing live endpoints${X}"
 sleep 5
 
 check "containers running"            \
-      "docker compose ps --format '{{.Service}} {{.State}}' | grep -c running" \
-      0  # any non-error exit; we just check the command runs
+      "test \"\$(docker compose ps --format '{{.State}}' | grep -c '^running')\" -eq 3"
 
 check "step-ui container is healthy"  \
       "bash -c 'st=\$(docker compose ps --format \"{{.Service}}|{{.Status}}\" | grep \"^step-ui|\"); \
-        echo \"\$st\" | grep -q healthy || { \
+        echo \"\$st\" | grep -qF \"(healthy)\" || { \
           echo \"\$st\" | grep -q \"Up \" && \
-          curl -sk -o /dev/null -w \"%{http_code}\" --max-time 5 https://${HOST_IP}/login | grep -qE \"^(200|302|303)$\" ; \
+          curl -sk -o /dev/null -w \"%{http_code}\" --max-time 5 ${UI_URL}/login | grep -qE \"^(200|302|303)$\" ; \
         }'"
 
 check "postgres container is healthy" \
-      "docker compose ps --format '{{.Service}}|{{.Status}}' | grep '^postgres|' | grep -q healthy"
+      "docker compose ps --format '{{.Service}}|{{.Status}}' | grep '^postgres|' | grep -qF '(healthy)'"
 
 check "step-ca container is healthy"  \
-      "docker compose ps --format '{{.Service}}|{{.Status}}' | grep '^step-ca|' | grep -q healthy"
+      "docker compose ps --format '{{.Service}}|{{.Status}}' | grep '^step-ca|' | grep -qF '(healthy)'"
 
 check "HTTPS responds (any 2xx/3xx)"  \
-      "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 https://${HOST_IP}/login | grep -qE '^(200|302|303)$'"
+      "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 ${UI_URL}/login | grep -qE '^(200|302|303)$'"
 
 check "/login serves HTML"            \
-      "curl -sk --max-time 5 https://${HOST_IP}/login | grep -qi '<form'"
+      "curl -sk --max-time 5 ${UI_URL}/login | grep -qi '<form'"
 
 check "/static/css/base.css → 200"    \
-      "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 https://${HOST_IP}/static/css/base.css | grep -q '^200$'"
+      "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 ${UI_URL}/static/css/base.css | grep -q '^200$'"
 
 check "/static/js/datepicker.js → 200" \
-      "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 https://${HOST_IP}/static/js/datepicker.js | grep -q '^200$'"
+      "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 ${UI_URL}/static/js/datepicker.js | grep -q '^200$'"
+
+check "revocation list (CRL) is published" \
+      "curl -s -o /dev/null -w '%{http_code}' --max-time 5 ${CRL_CHECK_URL} | grep -q '^200$'"
+
+check "containers are not privileged (expected to fail inside LXC)" \
+      "! docker inspect -f '{{.HostConfig.Privileged}}' postgres step-ca step-ui | grep -q true"
 
 check "credentials.txt was created"   \
       "test -f credentials.txt"
@@ -160,7 +169,7 @@ ${G}╔════════════════════════�
 ║                                                              ║
 ╚══════════════════════════════════════════════════════════════╝${X}
 
-  Visit:      https://${HOST_IP}
+  Visit:      ${UI_URL}
   Credentials: cat $TARGET_DIR/credentials.txt
 
   ${D}To clean up the test deployment:${X}

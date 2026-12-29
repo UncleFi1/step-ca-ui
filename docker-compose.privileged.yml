@@ -1,0 +1,15 @@
+# Запасной режим. Контейнеры Step-CA UI не требуют особых прав, но внутри LXC
+# (Proxmox) Docker иногда не может запустить обычный контейнер. install.sh
+# проверяет это сам и подключает файл через COMPOSE_FILE в .env.
+#
+# Fallback for hosts where Docker cannot start ordinary containers, usually LXC
+# on Proxmox. install.sh detects this and enables the file via COMPOSE_FILE in .env.
+#
+# privileged даёт контейнеру почти полный доступ к хосту. Не включайте без нужды.
+services:
+  postgres:
+    privileged: true
+  step-ca:
+    privileged: true
+  step-ui:
+    privileged: true

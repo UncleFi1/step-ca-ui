@@ -7,22 +7,29 @@
 try{localStorage.removeItem('step-ui-theme');}catch(e){}
 var _sidebarOpen = true;
 (function(){
-  var saved = localStorage.getItem('step-ui-sidebar');
+  // В админ-панели этого меню нет. Без проверки скрипт падал бы здесь, и окна
+  // подтверждения не работали: пользователь удалялся бы без вопроса.
+  var sidebar = document.getElementById('sidebar');
+  if(!sidebar) return;
+  var saved = null;
+  try{ saved = localStorage.getItem('step-ui-sidebar'); }catch(e){}
   if(saved === '0'){
     _sidebarOpen = false;
-    document.getElementById('sidebar').classList.add('collapsed');
+    sidebar.classList.add('collapsed');
     document.body.classList.add('sb-collapsed');
     var bf = document.getElementById('burgerFloat');
     if(bf) bf.classList.add('visible');
   }
 })();
 function toggleSidebar(){
+  var sidebar = document.getElementById('sidebar');
+  if(!sidebar) return;
   _sidebarOpen = !_sidebarOpen;
-  document.getElementById('sidebar').classList.toggle('collapsed', !_sidebarOpen);
+  sidebar.classList.toggle('collapsed', !_sidebarOpen);
   document.body.classList.toggle('sb-collapsed', !_sidebarOpen);
   var bf = document.getElementById('burgerFloat');
   if(bf) bf.classList.toggle('visible', !_sidebarOpen);
-  localStorage.setItem('step-ui-sidebar', _sidebarOpen ? '1' : '0');
+  try{ localStorage.setItem('step-ui-sidebar', _sidebarOpen ? '1' : '0'); }catch(e){}
 }
 
 function toggleGroup(id){
@@ -52,11 +59,12 @@ function initCustomSelect(wrap){
       var div = document.createElement('div');
       div.className = 'sel-opt' + (o.selected ? ' selected' : '');
       div.dataset.val = o.value;
-      if(multi){
-        div.innerHTML = '<span class="chk">'+(o.selected?'&#10003;':'')+'</span>'+o.text;
-      } else {
-        div.innerHTML = '<span class="sel-check">'+(o.selected?'&#10003;':'')+'</span>'+o.text;
-      }
+      // Текст пунктов приходит и из данных (типы ключей), поэтому не через innerHTML.
+      var mark = document.createElement('span');
+      mark.className = multi ? 'chk' : 'sel-check';
+      mark.textContent = o.selected ? '\u2713' : '';
+      div.appendChild(mark);
+      div.appendChild(document.createTextNode(o.text));
       div.addEventListener('mousedown', function(e){
         e.preventDefault();
         if(multi){
@@ -84,6 +92,7 @@ function initCustomSelect(wrap){
   function closeDropdown(){ box.classList.remove('open'); drop.classList.remove('open'); }
   box.addEventListener('click', function(){ drop.classList.contains('open') ? closeDropdown() : openDropdown(); });
   document.addEventListener('click', function(e){ if(!wrap.contains(e.target)) closeDropdown(); });
+  sel.addEventListener('change', renderLabel); // значение меняют и кнопки «Сбросить»
   renderLabel();
 }
 // Автооборачивание всех <select> на странице в кастомный select-wrap

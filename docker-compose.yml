@@ -9,12 +9,11 @@ services:
       TZ: "${TZ:-UTC}"
       POSTGRES_DB:       stepui
       POSTGRES_USER:     stepui
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-stepui_secret}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?is not set in .env, run ./install.sh --mode update}"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     networks:
       - step-net
-    privileged: true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U stepui -d stepui"]
       interval: 5s
@@ -25,10 +24,10 @@ services:
   step-ca:
     image: "${STEP_CA_IMAGE:-smallstep/step-ca:0.30.2}"
     container_name: step-ca
-    privileged: true
     restart: unless-stopped
     ports:
       - "9443:9443"
+      - "${CRL_HTTP_PORT:-9080}:9080"   # список отзыва (CRL), step-ca отдаёт его только по HTTP
     volumes:
       - step-ca-data:/home/step
       - ./step-ca-bootstrap.sh:/usr/local/bin/step-ca-bootstrap.sh:ro
@@ -42,6 +41,10 @@ services:
       DOCKER_STEPCA_INIT_SSH:              "false"
       STEPCA_DEFAULT_TLS_CERT_DURATION:    "${STEPCA_DEFAULT_TLS_CERT_DURATION:-8760h}"
       STEPCA_MAX_TLS_CERT_DURATION:        "${STEPCA_MAX_TLS_CERT_DURATION:-87600h}"
+      HOST_IP:                             "${HOST_IP:-127.0.0.1}"
+      CRL_HTTP_PORT:                       "${CRL_HTTP_PORT:-9080}"
+      STEPCA_CRL_ENABLED:                  "${STEPCA_CRL_ENABLED:-true}"
+      STEPCA_CRL_URL:                      "${STEPCA_CRL_URL:-}"
     command: ["/bin/sh", "/usr/local/bin/step-ca-bootstrap.sh", "/usr/local/bin/step-ca", "--password-file", "/home/step/secrets/password", "/home/step/config/ca.json"]
     networks:
       - step-net
@@ -54,7 +57,6 @@ services:
 
   # ─── Step-CA UI (Go) ───────────────────────────────────────────────────────
   step-ui:
-    privileged: true
     build:
       context: ./step-ui-go
       dockerfile: Dockerfile
@@ -67,10 +69,11 @@ services:
       - step-ui-ssl:/opt/step-ui/ssl
       - step-ui-data:/opt/step-ui/data
       - step-ui-uploads:/opt/step-ui/uploads
+      - step-ui-le-certs:/opt/step-ui/le-certs
       - step-ca-data:/home/step:ro
     environment:
       TZ: "${TZ:-UTC}"
-      DATABASE_URL: "postgres://stepui:${POSTGRES_PASSWORD:-stepui_secret}@postgres:5432/stepui?sslmode=disable"
+      DATABASE_URL: "postgres://stepui:${POSTGRES_PASSWORD:?is not set in .env, run ./install.sh --mode update}@postgres:5432/stepui?sslmode=disable"
       CA_URL:        "https://step-ca:9443"
       ROOT_CERT:     "/home/step/certs/root_ca.crt"
       PROVISIONER:   "${PROVISIONER:-admin}"
@@ -79,6 +82,9 @@ services:
       SECRET_KEY:    "${SECRET_KEY:-change-me-to-a-long-random-string-at-least-32-chars}"
       SESSION_SECURE: "${SESSION_SECURE:-true}"
       ENABLE_HSTS:   "${ENABLE_HSTS:-false}"
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
+      PUBLIC_URL:    "${PUBLIC_URL:-}"
+      UI_HTTPS_PORT: "${UI_HTTPS_PORT:-443}"
       STEP_CA_IMAGE:  "${STEP_CA_IMAGE:-smallstep/step-ca:0.30.2}"
       HOST_IP:       "${HOST_IP:-127.0.0.1}"
       PORT:          "8443"
@@ -104,6 +110,7 @@ volumes:
   step-ui-ssl:
   step-ui-data:
   step-ui-uploads:
+  step-ui-le-certs:
 
 # ─── Networks ──────────────────────────────────────────────────────────────
 networks:

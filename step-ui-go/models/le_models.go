@@ -6,7 +6,7 @@ type LECertificate struct {
 	ID        int
 	Domain    string
 	Email     string
-	Provider  string // http01, cloudflare, route53, manual
+	Provider  string // http01, cloudflare
 	CertPath  string
 	KeyPath   string
 	IssuedAt  *time.Time

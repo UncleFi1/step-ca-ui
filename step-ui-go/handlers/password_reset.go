@@ -6,15 +6,18 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/smtp"
 	"net/url"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	appdb "step-ui/db"
+	"step-ui/models"
 	"step-ui/security"
 )
 
@@ -23,12 +26,10 @@ const (
 	passwordResetLimitCount  = 3
 	passwordResetLimitWindow = 15 * time.Minute
 	passwordResetGenericInfo = "Запрос на восстановление обработан."
+	smtpTimeout              = 30 * time.Second
 )
 
-var passwordResetRL = struct {
-	sync.Mutex
-	attempts map[string][]time.Time
-}{attempts: make(map[string][]time.Time)}
+var passwordResetRL = security.NewRateLimiter(passwordResetLimitCount, passwordResetLimitWindow, passwordResetLimitWindow)
 
 func (h *Handler) ForgotPasswordGet(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "forgot_password", h.base(w, r, ""))
@@ -41,8 +42,8 @@ func (h *Handler) ForgotPasswordPost(w http.ResponseWriter, r *http.Request) {
 		h.render(w, "forgot_password", data)
 		return
 	}
-	ip := clientIP(r)
-	if !passwordResetAllowed(ip) {
+	ip := r.RemoteAddr
+	if passwordResetRL.IsBlocked(ip) {
 		data["Info"] = passwordResetGenericInfo
 		_ = appdb.LogAuth(h.db, "password-reset", ip, false, "Password reset rate limited")
 		h.render(w, "forgot_password", data)
@@ -54,10 +55,17 @@ func (h *Handler) ForgotPasswordPost(w http.ResponseWriter, r *http.Request) {
 		h.render(w, "forgot_password", data)
 		return
 	}
+	passwordResetRL.Register(ip)
 
 	generic := passwordResetGenericInfo
 	user, err := appdb.GetUserByLoginOrEmail(h.db, identifier)
-	if err != nil || user == nil {
+	if err != nil {
+		log.Printf("password reset: %v", err)
+		data["Error"] = "База данных не отвечает. Попробуйте позже."
+		h.render(w, "forgot_password", data)
+		return
+	}
+	if user == nil {
 		_ = appdb.LogAuth(h.db, identifier, ip, false, "Password reset requested for unknown account")
 		data["Info"] = generic
 		h.render(w, "forgot_password", data)
@@ -94,14 +102,17 @@ func (h *Handler) ForgotPasswordPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	link := h.absoluteURL(r, "/reset-password?token="+url.QueryEscape(rawToken))
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	if err := sendPasswordResetMail(ctx, settings.SMTPHost, settings.SMTPPort, settings.SMTPSecurity,
-		settings.SMTPUsername, settings.SMTPPassword, settings.SMTPFrom, user.Email, link); err != nil {
-		_ = appdb.LogAuth(h.db, user.Username, ip, false, "Password reset email failed: "+err.Error())
-	} else {
-		_ = appdb.LogAuth(h.db, user.Username, ip, true, "Password reset email sent")
-	}
+	// Письмо уходит в фоне: по времени ответа не должно быть видно, что такой
+	// пользователь есть.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), smtpTimeout)
+		defer cancel()
+		if err := sendPasswordResetMail(ctx, settings, user.Email, link); err != nil {
+			_ = appdb.LogAuth(h.db, user.Username, ip, false, "Password reset email failed: "+err.Error())
+		} else {
+			_ = appdb.LogAuth(h.db, user.Username, ip, true, "Password reset email sent")
+		}
+	}()
 	data["Info"] = generic
 	h.render(w, "forgot_password", data)
 }
@@ -131,35 +142,32 @@ func (h *Handler) ResetPasswordPost(w http.ResponseWriter, r *http.Request) {
 		h.render(w, "reset_password", data)
 		return
 	}
-	newPW := trimStr(r.FormValue("new_password"))
-	confirm := trimStr(r.FormValue("confirm_password"))
-	if newPW != confirm {
-		data["Error"] = "Пароли не совпадают."
-		data["Token"] = token
-		h.render(w, "reset_password", data)
-		return
-	}
-	if ok, msg := security.ValidatePassword(newPW); !ok {
-		data["Error"] = msg
-		data["Token"] = token
-		h.render(w, "reset_password", data)
-		return
-	}
 	user, err := appdb.GetUserByID(h.db, resetToken.UserID)
 	if err != nil || user == nil || !user.IsActive {
 		data["Error"] = "Аккаунт недоступен."
 		h.render(w, "reset_password", data)
 		return
 	}
-	if err := appdb.UpdateUserPassword(h.db, user.ID, security.HashPassword(newPW)); err != nil {
-		data["Error"] = "Не удалось обновить пароль."
+	newPW := r.FormValue("new_password")
+	if msg := newPasswordError(user, newPW, r.FormValue("confirm_password")); msg != "" {
+		data["Error"] = msg
 		data["Token"] = token
 		h.render(w, "reset_password", data)
 		return
 	}
-	_ = appdb.MarkPasswordResetTokenUsed(h.db, resetToken.ID)
+	// Гасим ссылку до смены пароля: она должна сработать только один раз.
+	used, err := appdb.MarkPasswordResetTokenUsed(h.db, resetToken.ID)
+	if err == nil && used {
+		err = appdb.UpdateUserPassword(h.db, user.ID, security.HashPassword(newPW), false)
+	}
+	if err != nil || !used {
+		log.Printf("password reset: uid=%d token used=%t err=%v", user.ID, used, err)
+		data["Error"] = "Не удалось обновить пароль. Запросите новую ссылку."
+		h.render(w, "reset_password", data)
+		return
+	}
 	_ = appdb.InvalidatePasswordResetTokens(h.db, user.ID)
-	_ = appdb.LogAuth(h.db, user.Username, clientIP(r), true, "Password reset completed")
+	_ = appdb.LogAuth(h.db, user.Username, r.RemoteAddr, true, "Password reset completed")
 	h.flash(w, r, "ok", "Пароль обновлён. Войдите с новым паролем.")
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
@@ -177,100 +185,81 @@ func passwordResetTokenHash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func passwordResetAllowed(ip string) bool {
-	passwordResetRL.Lock()
-	defer passwordResetRL.Unlock()
-	now := time.Now()
-	var fresh []time.Time
-	for _, t := range passwordResetRL.attempts[ip] {
-		if now.Sub(t) < passwordResetLimitWindow {
-			fresh = append(fresh, t)
-		}
-	}
-	if len(fresh) >= passwordResetLimitCount {
-		passwordResetRL.attempts[ip] = fresh
-		return false
-	}
-	fresh = append(fresh, now)
-	passwordResetRL.attempts[ip] = fresh
-	return true
-}
-
-func clientIP(r *http.Request) string {
-	if ip := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); ip != "" {
-		return strings.TrimSpace(strings.Split(ip, ",")[0])
-	}
-	if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
-		return ip
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
-
+// absoluteURL собирает ссылку для письма. Адрес берётся из настроек, а не из
+// заголовка Host: его присылает клиент, и чужой человек мог бы заказать письмо со
+// ссылкой на свой сайт и получить токен сброса.
 func (h *Handler) absoluteURL(r *http.Request, path string) string {
+	if h.cfg.PublicURL != "" {
+		return h.cfg.PublicURL + path
+	}
 	scheme := "https"
-	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
-		scheme = proto
-	} else if r.TLS == nil {
+	if r.TLS == nil {
 		scheme = "http"
 	}
+	log.Printf("PUBLIC_URL and HOST_IP are empty: link is built from the request host %q", r.Host)
 	return scheme + "://" + r.Host + path
 }
 
-func sendPasswordResetMail(ctx context.Context, host string, port int, securityMode, username, password, from, to, link string) error {
-	if port <= 0 {
-		port = 587
+func sendPasswordResetMail(ctx context.Context, s *models.NotificationSettings, to, link string) error {
+	from, err := mail.ParseAddress(s.SMTPFrom)
+	if err != nil {
+		return fmt.Errorf("SMTP from: %w", err)
 	}
-	addr := fmt.Sprintf("%s:%d", host, port)
-	subject := "Step-CA UI password reset"
+	rcpt, err := mail.ParseAddress(to)
+	if err != nil {
+		return fmt.Errorf("user email: %w", err)
+	}
 	body := fmt.Sprintf("Password reset was requested for your Step-CA UI account.\r\n\r\nOpen this link within 30 minutes:\r\n%s\r\n\r\nIf you did not request this, ignore this email.\r\n", link)
-	msg := []byte("From: " + from + "\r\n" +
-		"To: " + to + "\r\n" +
-		"Subject: " + subject + "\r\n" +
+	msg := []byte("From: " + from.String() + "\r\n" +
+		"To: " + rcpt.String() + "\r\n" +
+		"Subject: Step-CA UI password reset\r\n" +
+		"Date: " + time.Now().Format(time.RFC1123Z) + "\r\n" +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=utf-8\r\n" +
 		"\r\n" + body)
+	return sendSMTP(ctx, s, from.Address, rcpt.Address, msg)
+}
 
-	var auth smtp.Auth
-	if username != "" {
-		auth = smtp.PlainAuth("", username, password, host)
+func sendSMTP(ctx context.Context, s *models.NotificationSettings, from, to string, msg []byte) error {
+	port := s.SMTPPort
+	if port <= 0 {
+		port = 587
 	}
-	mode := strings.ToLower(strings.TrimSpace(securityMode))
+	mode := strings.ToLower(strings.TrimSpace(s.SMTPSecurity))
 	if mode == "" {
 		mode = "starttls"
 	}
-	dialer := &net.Dialer{}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	tlsConfig := &tls.Config{ServerName: s.SMTPHost, MinVersion: tls.VersionTLS12}
+
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(s.SMTPHost, strconv.Itoa(port)))
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	if mode == "tls" {
-		tlsConn := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
+	// Без срока на всё соединение замолчавший сервер держал бы отправку вечно.
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
 			return err
 		}
-		return sendSMTP(tlsConn, host, from, []string{to}, msg, auth)
 	}
-	client, err := smtp.NewClient(conn, host)
+	if mode == "tls" {
+		conn = tls.Client(conn, tlsConfig)
+	}
+	client, err := smtp.NewClient(conn, s.SMTPHost)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 	if mode == "starttls" {
-		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
-				return err
-			}
-		} else {
+		if ok, _ := client.Extension("STARTTLS"); !ok {
 			return fmt.Errorf("server does not advertise STARTTLS")
 		}
+		if err := client.StartTLS(tlsConfig); err != nil {
+			return err
+		}
 	}
-	if auth != nil {
-		if err := client.Auth(auth); err != nil {
+	if s.SMTPUsername != "" {
+		if err := client.Auth(smtp.PlainAuth("", s.SMTPUsername, s.SMTPPassword, s.SMTPHost)); err != nil {
 			return err
 		}
 	}
@@ -291,38 +280,7 @@ func sendPasswordResetMail(ctx context.Context, host string, port int, securityM
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return client.Quit()
-}
-
-func sendSMTP(conn net.Conn, host, from string, to []string, msg []byte, auth smtp.Auth) error {
-	client, err := smtp.NewClient(conn, host)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	if auth != nil {
-		if err := client.Auth(auth); err != nil {
-			return err
-		}
-	}
-	if err := client.Mail(from); err != nil {
-		return err
-	}
-	for _, rcpt := range to {
-		if err := client.Rcpt(rcpt); err != nil {
-			return err
-		}
-	}
-	w, err := client.Data()
-	if err != nil {
-		return err
-	}
-	if _, err := w.Write(msg); err != nil {
-		_ = w.Close()
-		return err
-	}
-	if err := w.Close(); err != nil {
-		return err
-	}
-	return client.Quit()
+	// Письмо уже принято, ошибка прощания с сервером ничего не меняет.
+	_ = client.Quit()
+	return nil
 }

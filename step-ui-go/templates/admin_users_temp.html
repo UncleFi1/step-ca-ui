@@ -1,13 +1,4 @@
 {{define "content"}}
-{{if .Flashes}}
-<div class="flash-stack" style="margin-bottom:14px;display:flex;flex-direction:column;gap:8px">
-  {{range .Flashes}}
-    <div class="flash flash-{{.Type}}" style="padding:10px 14px;border-radius:8px;border:1px solid {{if eq .Type "err"}}#cc3d3d{{else}}#2e7d32{{end}};background:{{if eq .Type "err"}}rgba(204,61,61,.12){{else}}rgba(46,125,50,.12){{end}};color:var(--text)">
-      {{if eq .Type "err"}}⛔ {{else}}✓ {{end}}{{.Text}}
-    </div>
-  {{end}}
-</div>
-{{end}}
 <div class="page-header">
   <h1 style="margin:0 0 4px;font-size:22px;font-weight:700">Временные пользователи</h1>
   <p class="muted" style="margin:0">Краткосрочные аккаунты для подрядчиков и гостей</p>
@@ -78,7 +69,7 @@
       </div>
 
       <div style="margin-bottom:14px">
-        <label>Или точная дата и время (переопределяет пресет)</label>
+        <label>Или точная дата и время сервера, сейчас там {{fmtLog .Now}} (переопределяет пресет)</label>
         <div class="dp-wrap" data-datepicker data-name="custom_datetime" data-min="now" data-placeholder="Выберите дату и время"></div>
       </div>
 

@@ -62,7 +62,7 @@
           <input type="hidden" name="return_to" value="/admin/users/{{.U.ID}}">
           <input type="hidden" name="action" value="reset_password">
           <input type="hidden" name="uid" value="{{.U.ID}}">
-          <div class="form-full"><label>Новый пароль</label><input type="password" name="new_password" placeholder="Мин. 8 симв. + цифра + спецсимвол" required></div>
+          <div class="form-full"><label>Новый пароль</label><input type="password" name="new_password" placeholder="От 12 символов: A, a, цифра, спецсимвол" required></div>
           <button type="submit" class="btn btn-warn btn-sm">Сбросить пароль</button>
         </form>
       </div>
@@ -109,8 +109,8 @@
 
 <div class="card">
   <div class="card-header">
-    <h3>История входов (последние 50)</h3>
-    <div><span class="badge ok">{{.TotalOK}} успешных</span> &nbsp; <span class="badge danger">{{.TotalFail}} неудачных</span></div>
+    <h3>События аккаунта (последние 50)</h3>
+    <div><span class="badge ok">{{.TotalOK}} входов</span> &nbsp; <span class="badge danger">{{.TotalFail}} неудачных</span></div>
   </div>
   <div class="tbl-wrap">
   <table class="tbl">
@@ -128,8 +128,7 @@
       <td style="color:var(--muted);font-size:11px">{{fmtLog .CreatedAt}}</td>
       <td><code>{{.IP}}</code></td>
       <td>
-        {{if .Success}}<span class="badge ok">Вход</span>
-        {{else}}<span class="badge danger">Отказ</span>{{end}}
+        <span class="badge {{securityEventBadge .Success .Reason}}">{{securityEventLabel .Success .Reason}}</span>
       </td>
       <td style="color:var(--muted)">{{.Reason}}</td>
     </tr>

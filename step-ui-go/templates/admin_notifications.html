@@ -4,9 +4,6 @@
   <p class="admin-page-subtitle">Webhook для критичных событий CA, ошибок выпуска и истекающих сертификатов</p>
 </div>
 
-{{range .Msgs}}
-  <div class="alert {{if eq .Type "ok"}}alert-ok{{else}}alert-err{{end}}">{{.Text}}</div>
-{{end}}
 
 <div class="card">
   <div class="card-header"><strong>Webhook</strong></div>

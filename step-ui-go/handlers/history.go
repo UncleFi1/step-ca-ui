@@ -10,28 +10,27 @@ import (
 const pageSize = 30
 
 func (h *Handler) History(w http.ResponseWriter, r *http.Request) {
-	// Multi-select: берём все значения ?action=... из URL
-	actions := r.URL.Query()["action"]
-	// Отфильтруем пустые значения
-	filtered := actions[:0]
-	for _, a := range actions {
-		if a != "" {
-			filtered = append(filtered, a)
+	// Multi-select: берём все значения ?action=... из URL, лишние отбрасываем
+	var actions []string
+	for _, a := range r.URL.Query()["action"] {
+		switch a {
+		case "issue", "renew", "revoke", "import":
+			actions = append(actions, a)
 		}
 	}
-	actions = filtered
 
 	cert := r.URL.Query().Get("cert")
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	if page < 1 {
 		page = 1
 	}
-	entries, total, _ := appdb.GetHistory(h.db, actions, cert, page, pageSize)
+	entries, total, err := appdb.GetHistory(h.db, actions, cert, page, pageSize)
 	totalPages := (total + pageSize - 1) / pageSize
 	if totalPages < 1 {
 		totalPages = 1
 	}
 	data := h.base(w, r, "history")
+	h.showDBError(data, err)
 	data["Entries"] = entries
 	data["FilterActions"] = actions
 	data["FilterCert"] = cert

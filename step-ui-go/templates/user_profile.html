@@ -62,7 +62,7 @@
           <input type="hidden" name="return_to" value="/admin/users/{{.U.ID}}">
           <input type="hidden" name="action" value="reset_password">
           <input type="hidden" name="uid" value="{{.U.ID}}">
-          <div class="form-full"><label>Новый пароль</label><input type="password" name="new_password" placeholder="Мин. 8 симв. + цифра + спецсимвол" required></div>
+          <div class="form-full"><label>Новый пароль</label><input type="password" name="new_password" placeholder="От 12 символов: A, a, цифра, спецсимвол" required></div>
           <button type="submit" class="btn btn-warn btn-sm">Сбросить пароль</button>
         </form>
       </div>

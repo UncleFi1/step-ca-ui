@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strconv"
 	"strings"
@@ -28,14 +30,16 @@ type notificationPayload struct {
 }
 
 func (h *Handler) AdminNotificationsGet(w http.ResponseWriter, r *http.Request) {
-	settings, err := appdb.GetNotificationSettings(h.db)
-	if err != nil {
-		h.flash(w, r, "err", "Не удалось загрузить настройки уведомлений: "+err.Error())
-		settings = &models.NotificationSettings{NotifyExpiry: true, ExpiryDays: 30, NotifyFailures: true, NotifyAuthBurst: true}
-	}
-	logs, _ := appdb.GetNotificationLogs(h.db, 25)
-
 	data := h.base(w, r, "admin_notifications")
+	settings, err := appdb.GetNotificationSettings(h.db)
+	logs, lerr := appdb.GetNotificationLogs(h.db, 25)
+	if err == nil {
+		err = lerr
+	}
+	h.showDBError(data, err)
+	if settings == nil {
+		settings = &models.NotificationSettings{ExpiryDays: 30, SMTPPort: 587, SMTPSecurity: "starttls"}
+	}
 	data["Settings"] = settings
 	data["Logs"] = logs
 	h.render(w, "admin_notifications", data)
@@ -45,76 +49,76 @@ func (h *Handler) AdminNotificationsPost(w http.ResponseWriter, r *http.Request)
 	if !h.requireCSRF(w, r, "/admin/notifications") {
 		return
 	}
-	_ = r.ParseForm()
-	current, _ := appdb.GetNotificationSettings(h.db)
-	if current == nil {
-		current = &models.NotificationSettings{ExpiryDays: 30, SMTPPort: 587, SMTPSecurity: "starttls"}
-	}
-	expiryDays, _ := strconv.Atoi(r.FormValue("expiry_days"))
-	if expiryDays < 1 {
-		expiryDays = 1
-	}
-	if expiryDays > 365 {
-		expiryDays = 365
-	}
-	settings := &models.NotificationSettings{
-		WebhookEnabled:  r.FormValue("webhook_enabled") == "on",
-		WebhookURL:      strings.TrimSpace(r.FormValue("webhook_url")),
-		NotifyExpiry:    r.FormValue("notify_expiry") == "on",
-		ExpiryDays:      expiryDays,
-		NotifyFailures:  r.FormValue("notify_failures") == "on",
-		NotifyAuthBurst: r.FormValue("notify_auth_burst") == "on",
-		SMTPEnabled:     r.FormValue("smtp_enabled") == "on",
-		SMTPHost:        strings.TrimSpace(r.FormValue("smtp_host")),
-		SMTPUsername:    strings.TrimSpace(r.FormValue("smtp_username")),
-		SMTPPassword:    strings.TrimSpace(r.FormValue("smtp_password")),
-		SMTPFrom:        strings.TrimSpace(r.FormValue("smtp_from")),
-	}
-	settings.SMTPPort, _ = strconv.Atoi(r.FormValue("smtp_port"))
-	if settings.SMTPPort <= 0 {
-		settings.SMTPPort = 587
-	}
-	settings.SMTPSecurity = strings.ToLower(strings.TrimSpace(r.FormValue("smtp_security")))
-	if settings.SMTPSecurity != "none" && settings.SMTPSecurity != "starttls" && settings.SMTPSecurity != "tls" {
-		settings.SMTPSecurity = "starttls"
-	}
-	if !r.Form.Has("smtp_host") {
-		settings.SMTPEnabled = current.SMTPEnabled
-		settings.SMTPHost = current.SMTPHost
-		settings.SMTPPort = current.SMTPPort
-		settings.SMTPSecurity = current.SMTPSecurity
-		settings.SMTPUsername = current.SMTPUsername
-		settings.SMTPPassword = current.SMTPPassword
-		settings.SMTPFrom = current.SMTPFrom
-	}
-	if settings.SMTPPassword == "" {
-		settings.SMTPPassword = current.SMTPPassword
-	}
-	if settings.WebhookEnabled {
-		if _, err := url.ParseRequestURI(settings.WebhookURL); err != nil {
-			h.flash(w, r, "err", "Webhook URL некорректен")
-			http.Redirect(w, r, "/admin/notifications", http.StatusSeeOther)
-			return
-		}
-	}
-	if settings.SMTPEnabled {
-		if settings.SMTPHost == "" || settings.SMTPFrom == "" {
-			h.flash(w, r, "err", "Для SMTP укажите host и from")
-			http.Redirect(w, r, "/admin/notifications", http.StatusSeeOther)
-			return
-		}
-	}
-	if err := appdb.SaveNotificationSettings(h.db, settings); err != nil {
-		h.flash(w, r, "err", "Не удалось сохранить настройки: "+err.Error())
+	if err := h.saveNotifications(r); err != nil {
+		h.flash(w, r, "err", "Настройки не сохранены: "+err.Error())
 	} else {
-		h.auditSecurity(r, fmt.Sprintf("notifications.save webhook_enabled=%t smtp_enabled=%t smtp_host=%s smtp_security=%s notify_expiry=%t notify_failures=%t notify_auth_burst=%t expiry_days=%d",
-			settings.WebhookEnabled, settings.SMTPEnabled, settings.SMTPHost, settings.SMTPSecurity,
-			settings.NotifyExpiry, settings.NotifyFailures, settings.NotifyAuthBurst, settings.ExpiryDays))
 		h.flash(w, r, "ok", "Настройки уведомлений сохранены")
 	}
 	http.Redirect(w, r, "/admin/notifications", http.StatusSeeOther)
 }
 
+func (h *Handler) saveNotifications(r *http.Request) error {
+	// Без текущих настроек сохранять нельзя: форма webhook не содержит SMTP, и он
+	// был бы стёрт.
+	settings, err := appdb.GetNotificationSettings(h.db)
+	if err != nil {
+		return err
+	}
+	expiryDays, _ := strconv.Atoi(r.FormValue("expiry_days"))
+	settings.ExpiryDays = min(max(expiryDays, 1), 365)
+	settings.WebhookEnabled = r.FormValue("webhook_enabled") == "on"
+	settings.WebhookURL = trimStr(r.FormValue("webhook_url"))
+	settings.NotifyExpiry = r.FormValue("notify_expiry") == "on"
+	settings.NotifyFailures = r.FormValue("notify_failures") == "on"
+	settings.NotifyAuthBurst = r.FormValue("notify_auth_burst") == "on"
+	if r.Form.Has("smtp_host") {
+		settings.SMTPEnabled = r.FormValue("smtp_enabled") == "on"
+		settings.SMTPHost = trimStr(r.FormValue("smtp_host"))
+		settings.SMTPUsername = trimStr(r.FormValue("smtp_username"))
+		settings.SMTPFrom = trimStr(r.FormValue("smtp_from"))
+		if password := trimStr(r.FormValue("smtp_password")); password != "" {
+			settings.SMTPPassword = password
+		}
+		settings.SMTPPort, _ = strconv.Atoi(r.FormValue("smtp_port"))
+		settings.SMTPSecurity = r.FormValue("smtp_security")
+	}
+	if err := checkNotifications(settings); err != nil {
+		return err
+	}
+	if err := appdb.SaveNotificationSettings(h.db, settings); err != nil {
+		return err
+	}
+	h.auditSecurity(r, fmt.Sprintf("notifications.save webhook_enabled=%t smtp_enabled=%t smtp_host=%s smtp_security=%s notify_expiry=%t notify_failures=%t notify_auth_burst=%t expiry_days=%d",
+		settings.WebhookEnabled, settings.SMTPEnabled, settings.SMTPHost, settings.SMTPSecurity,
+		settings.NotifyExpiry, settings.NotifyFailures, settings.NotifyAuthBurst, settings.ExpiryDays))
+	return nil
+}
+
+func checkNotifications(s *models.NotificationSettings) error {
+	if s.WebhookEnabled {
+		u, err := url.Parse(s.WebhookURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return errors.New("адрес webhook должен начинаться с http:// или https://")
+		}
+	}
+	switch s.SMTPSecurity {
+	case "none", "starttls", "tls":
+	default:
+		s.SMTPSecurity = "starttls"
+	}
+	if s.SMTPPort < 1 || s.SMTPPort > 65535 {
+		return errors.New("порт SMTP должен быть от 1 до 65535")
+	}
+	if s.SMTPEnabled {
+		if s.SMTPHost == "" {
+			return errors.New("укажите сервер SMTP")
+		}
+		if _, err := mail.ParseAddress(s.SMTPFrom); err != nil {
+			return errors.New("укажите в поле From адрес отправителя")
+		}
+	}
+	return nil
+}
 func (h *Handler) AdminNotificationsTest(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCSRF(w, r, "/admin/notifications") {
 		return
@@ -164,8 +168,10 @@ func (h *Handler) sendNotification(ctx context.Context, eventKey, eventType, sev
 	if !notificationAllowed(settings, eventType) {
 		return nil
 	}
-	if eventKey != "" && appdb.NotificationEventExists(h.db, eventKey) {
-		return nil
+	if eventKey != "" {
+		if sent, err := appdb.NotificationSent(h.db, eventKey); err != nil || sent {
+			return err
+		}
 	}
 
 	payload := notificationPayload{
@@ -185,7 +191,7 @@ func (h *Handler) sendNotification(ctx context.Context, eventKey, eventType, sev
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, settings.WebhookURL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("webhook URL is invalid")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "step-ca-ui/"+Version)
@@ -199,23 +205,25 @@ func (h *Handler) sendNotification(ctx context.Context, eventKey, eventType, sev
 		Title:     title,
 		Message:   message,
 	}
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			err = fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
+		}
+	}
+	// В тексте ошибки есть полный адрес webhook, а в нём часто секретный токен.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = fmt.Errorf("webhook: %w", urlErr.Err)
+	}
+	logEntry.Success = err == nil
 	if err != nil {
-		logEntry.Success = false
 		logEntry.Error = err.Error()
-		_ = appdb.AddNotificationLog(h.db, logEntry)
-		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		err = fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
-		logEntry.Success = false
-		logEntry.Error = err.Error()
-		_ = appdb.AddNotificationLog(h.db, logEntry)
-		return err
+	if lerr := appdb.AddNotificationLog(h.db, logEntry); lerr != nil {
+		log.Printf("notification log is not saved: %v", lerr)
 	}
-	logEntry.Success = true
-	_ = appdb.AddNotificationLog(h.db, logEntry)
-	return nil
+	return err
 }
 
 func notificationAllowed(settings *models.NotificationSettings, eventType string) bool {
@@ -244,11 +252,16 @@ func (h *Handler) StartNotificationWorker() {
 
 func (h *Handler) checkExpiringCertificates(ctx context.Context) {
 	settings, err := appdb.GetNotificationSettings(h.db)
-	if err != nil || !settings.NotifyExpiry || settings.ExpiryDays <= 0 {
+	if err != nil {
+		log.Printf("expiry check: %v", err)
 		return
 	}
-	certs, err := appdb.GetCerts(h.db, "active")
+	if !settings.NotifyExpiry || settings.ExpiryDays <= 0 {
+		return
+	}
+	certs, err := appdb.GetCerts(h.db, appdb.CertActive)
 	if err != nil {
+		log.Printf("expiry check: %v", err)
 		return
 	}
 	now := time.Now()
@@ -258,8 +271,8 @@ func (h *Handler) checkExpiringCertificates(ctx context.Context) {
 			continue
 		}
 		eventKey := fmt.Sprintf("cert-expiry:%d:%s", c.ID, c.ExpiresAt.Format("2006-01-02"))
-		days := int(time.Until(*c.ExpiresAt).Hours() / 24)
-		_ = h.sendNotification(ctx, eventKey, "certificate.expiring", "warn",
+		days := daysLeftVal(c.ExpiresAt)
+		err := h.sendNotification(ctx, eventKey, "certificate.expiring", "warn",
 			"Certificate expires soon",
 			fmt.Sprintf("Сертификат %s (%s) истекает через %d дн.", c.Name, c.Domain, days),
 			map[string]string{
@@ -268,5 +281,8 @@ func (h *Handler) checkExpiringCertificates(ctx context.Context) {
 				"domain":  c.Domain,
 				"expires": c.ExpiresAt.Format(time.RFC3339),
 			})
+		if err != nil {
+			log.Printf("expiry notification for %s: %v", c.Name, err)
+		}
 	}
 }

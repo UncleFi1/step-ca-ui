@@ -12,6 +12,16 @@
   <link rel="stylesheet" href="/static/css/base.css">
   <link rel="stylesheet" href="/static/css/components.css">
   <link rel="stylesheet" href="/static/css/datepicker.css">
+{{if eq .Session.Theme "auto"}}
+<script>
+(function(){
+  var mq = window.matchMedia('(prefers-color-scheme: dark)');
+  function apply(){ document.documentElement.setAttribute('data-theme', mq.matches ? 'dark' : 'light'); }
+  apply();
+  mq.addEventListener('change', apply);
+})();
+</script>
+{{end}}
 </head>
 <body>
 
@@ -42,6 +52,7 @@
         <a href="/history" class="{{isActive "history" .ActivePage}}">История операций</a>
       </div>
     </details>
+    {{if hasRole .Session.Role "manager"}}
     <details class="mobile-dd">
       <summary>Let's Encrypt</summary>
       <div class="mobile-dd-menu">
@@ -50,6 +61,7 @@
         <a href="/le/settings" class="{{isActive "le-settings" .ActivePage}}">Настройки LE</a>
       </div>
     </details>
+    {{end}}
     <details class="mobile-dd mobile-dd-right">
       <summary>Аккаунт</summary>
       <div class="mobile-dd-menu">
@@ -131,6 +143,7 @@
       </div>
     </div>
 
+    {{if hasRole .Session.Role "manager"}}
     <div class="nav-section">Let's Encrypt</div>
     <div class="nav-group" id="grp-le">
       <div class="nav-group-toggle" onclick="toggleGroup('grp-le')">
@@ -153,8 +166,7 @@
         </a>
       </div>
     </div>
-
-    
+    {{end}}
 
     <div class="nav-section">Аккаунт</div>
     <a href="/profile" class="nav-link {{isActive "profile" .ActivePage}}">
@@ -169,7 +181,7 @@
 
   <div class="sidebar-footer">
     <div class="user-info">{{.Session.Username}} &middot; <span style="color:var(--muted);font-weight:400">{{.Session.Role}}</span></div>
-    <div style="font-size:10px;color:var(--muted)"><span class="dot"></span>CA online</div>
+
   </div>
 </aside>
 
@@ -191,7 +203,6 @@
   </div>
 </div>
 
-</div>
   <script src="/static/js/select.js"></script>
   <script src="/static/js/datepicker.js" defer></script>
   <script src="/static/js/topnav.js" defer></script>

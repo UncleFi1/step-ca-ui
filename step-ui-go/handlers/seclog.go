@@ -14,13 +14,14 @@ func (h *Handler) SecurityLog(w http.ResponseWriter, r *http.Request) {
 	if page < 1 {
 		page = 1
 	}
-	entries, total, _ := appdb.GetAuthLogs(h.db, search, filter, page, pageSize)
+	entries, total, err := appdb.GetAuthLogs(h.db, search, filter, page, pageSize)
 	totalPages := (total + pageSize - 1) / pageSize
 	if totalPages < 1 {
 		totalPages = 1
 	}
 	okCount, failCount := appdb.GetAuthStats(h.db)
 	data := h.base(w, r, "admin_security")
+	h.showDBError(data, err)
 	data["Entries"] = entries
 	data["SearchQ"] = search
 	data["Filter"] = filter

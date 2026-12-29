@@ -16,6 +16,7 @@
         <option value="">Все</option>
         <option value="active">Активные</option>
         <option value="expired">Истекли</option>
+        <option value="replaced">Заменены</option>
         <option value="revoked">Отозваны</option>
       </select>
     </div>
@@ -49,24 +50,34 @@
     <thead><tr><th>Имя</th><th>Домен</th><th>Выдан</th><th>Истекает</th><th>Статус</th><th>Тип</th><th>Серийный</th><th>Действия</th></tr></thead>
     <tbody>
     {{range .Certs}}
-    <tr data-name="{{.Name}}" data-domain="{{.Domain}}" data-status="{{.Status}}" data-type="{{.KeyType}}">
+    <tr data-name="{{.Name}}" data-domain="{{.Domain}}" data-status="{{certState .}}" data-type="{{.KeyType}}">
       <td class="cert-name-cell" data-label="Имя"><a href="/certificates/{{.ID}}"><strong>{{.Name}}</strong></a></td>
       <td class="cert-domain-cell" data-label="Домен"><code>{{.Domain}}</code></td>
       <td style="color:var(--muted)" data-label="Выдан">{{fmtTime .IssuedAt}}</td>
       <td data-label="Истекает">{{fmtTime .ExpiresAt}}</td>
-      <td data-label="Статус"><span class="badge {{if eq .Status "active"}}{{badgeClass .ExpiresAt}}{{else}}danger{{end}}">{{.Status}}</span></td>
+      <td data-label="Статус"><span class="badge {{if eq .Status "active"}}{{badgeClass .ExpiresAt}}{{else if eq .Status "replaced"}}gray{{else}}danger{{end}}">{{certStateLabel (certState .)}}</span></td>
       <td data-label="Тип"><span class="badge gray">{{.KeyType}}</span></td>
       <td class="cert-serial-cell" data-label="Серийный"><code title="{{.Serial}}">{{.Serial}}</code></td>
       <td class="cert-actions-cell" data-label="Действия">
         <div class="cert-actions">
         <a href="/certificates/{{.ID}}" class="btn btn-ghost btn-sm">Детали</a>
-        {{if hasRole $.Session.Role "manager"}}
-        <a href="/renew/{{.ID}}" class="btn btn-warn btn-sm confirm-renew" data-name="{{.Name}}" title="Перевыпустить">&#x21BA;</a>
+        {{if and (hasRole $.Session.Role "manager") (ne .Status "replaced")}}
+        <form method="POST" action="/renew/{{.ID}}" style="display:inline"
+          data-confirm="Перевыпустить сертификат &quot;{{.Name}}&quot;? Файл будет заменён."
+          data-confirm-btn="Перевыпустить" data-confirm-class="warning" data-confirm-title="Перевыпуск">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="btn btn-warn btn-sm" title="Перевыпустить">&#x21BA;</button>
+        </form>
         <a href="/download/cert/{{.ID}}" class="btn btn-ghost btn-sm">CRT</a>
         {{if .KeyPath}}<a href="/download/key/{{.ID}}" class="btn btn-ghost btn-sm">KEY</a>{{end}}
         {{end}}
-        {{if eq $.Session.Role "admin"}}{{if eq .Status "active"}}
-        <a href="/revoke/{{.ID}}" class="btn btn-danger btn-sm confirm-revoke" data-name="{{.Name}}">Отозвать</a>
+        {{if eq $.Session.Role "admin"}}{{if and (ne .Status "revoked") (ne (certState .) "expired")}}
+        <form method="POST" action="/revoke/{{.ID}}" style="display:inline"
+          data-confirm="ОТОЗВАТЬ &quot;{{.Name}}&quot;? Действие необратимо."
+          data-confirm-btn="Отозвать" data-confirm-class="danger" data-confirm-title="Отзыв сертификата">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="btn btn-danger btn-sm">Отозвать</button>
+        </form>
         {{end}}{{end}}
         </div>
       </td>
@@ -134,25 +145,5 @@
 
   applyFilters();
 })();
-
-// Confirm-диалоги для перевыпуска и отзыва
-function certConfirm(cls){
-  return function(e){
-    e.preventDefault();
-    var href=this.getAttribute('href'),name=this.getAttribute('data-name')||'сертификат';
-    var msg=cls==='confirm-renew'?'Перевыпустить сертификат "'+name+'"? Файл будет заменён.':'ОТОЗВАТЬ "'+name+'"? Действие необратимо.';
-    var btn=cls==='confirm-renew'?'Перевыпустить':'Отозвать';
-    var title=cls==='confirm-renew'?'Перевыпуск':'Отзыв сертификата';
-    var f=document.createElement('form');
-    f.setAttribute('data-confirm',msg);f.setAttribute('data-confirm-btn',btn);
-    f.setAttribute('data-confirm-class',cls==='confirm-renew'?'warning':'danger');
-    f.setAttribute('data-confirm-title',title);
-    f.submit=function(){window.location.href=href;};
-    document.body.appendChild(f);
-    f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
-  };
-}
-document.querySelectorAll('.confirm-renew').forEach(function(el){el.addEventListener('click',certConfirm('confirm-renew'));});
-document.querySelectorAll('.confirm-revoke').forEach(function(el){el.addEventListener('click',certConfirm('confirm-revoke'));});
 </script>
 {{end}}

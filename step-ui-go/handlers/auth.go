@@ -1,13 +1,17 @@
 package handlers
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/pquerna/otp/totp"
 	appdb "step-ui/db"
+	mw "step-ui/middleware"
 	"step-ui/models"
 	"step-ui/security"
 )
@@ -51,21 +55,16 @@ func (h *Handler) LoginPost(w http.ResponseWriter, r *http.Request) {
 	username := trimStr(r.FormValue("username"))
 	password := r.FormValue("password")
 
-	user, _ := appdb.GetUserByUsername(h.db, username)
+	user, err := appdb.GetUserByUsername(h.db, username)
+	if err != nil {
+		h.loginDBError(w, r, err)
+		return
+	}
+	if user == nil {
+		security.VerifyAbsentUser(password)
+	}
 	if user == nil || !security.VerifyPassword(password, user.PasswordHash) {
-		security.RL.Register(ip)
-		left := security.RL.Left(ip)
-		appdb.LogAuth(h.db, username, ip, false, fmt.Sprintf("Неверный пароль (%d попыток осталось)", left))
-		if left > 0 {
-			h.flash(w, r, "err", fmt.Sprintf("Неверный логин или пароль. Осталось попыток: %d", left))
-		} else {
-			h.notifyAsync("auth-burst:"+ip+":"+time.Now().Format("2006-01-02T15:04"), "auth.failed_burst", "warn",
-				"Failed login burst",
-				fmt.Sprintf("IP %s заблокирован после серии неудачных входов", ip),
-				map[string]string{"username": username, "ip": ip})
-			h.flash(w, r, "err", "Слишком много попыток. Подождите 15 минут.")
-		}
-		http.Redirect(w, r, "/login", http.StatusFound)
+		h.loginFailed(w, r, username, "Неверный пароль", "Неверный логин или пароль")
 		return
 	}
 
@@ -76,8 +75,13 @@ func (h *Handler) LoginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if security.NeedsPasswordRehash(user.PasswordHash) {
-		appdb.UpdateUserPassword(h.db, user.ID, security.HashPassword(password))
+	if security.NeedsPasswordRehash(user.PasswordHash) && len(password) <= security.MaxPasswordBytes {
+		hash := security.HashPassword(password)
+		if err := appdb.RehashUserPassword(h.db, user.ID, hash); err != nil {
+			log.Printf("password rehash: uid=%d: %v", user.ID, err)
+		} else {
+			user.PasswordHash = hash
+		}
 	}
 
 	if user.TOTPEnabled {
@@ -93,9 +97,37 @@ func (h *Handler) LoginPost(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-func (h *Handler) loginPost2FA(w http.ResponseWriter, r *http.Request, uid int) {
+// loginDBError — база не ответила. Попытку не считаем: пароль никто не проверял.
+func (h *Handler) loginDBError(w http.ResponseWriter, r *http.Request, err error) {
+	log.Printf("login: %v", err)
+	h.flash(w, r, "err", "База данных не отвечает. Попробуйте позже.")
+	http.Redirect(w, r, "/login", http.StatusFound)
+}
+
+// loginFailed учитывает неудачную попытку: reason идёт в журнал, text — на экран.
+func (h *Handler) loginFailed(w http.ResponseWriter, r *http.Request, username, reason, text string) {
 	ip := r.RemoteAddr
-	user, _ := appdb.GetUserByID(h.db, uid)
+	security.RL.Register(ip)
+	left := security.RL.Left(ip)
+	appdb.LogAuth(h.db, username, ip, false, fmt.Sprintf("%s (%d попыток осталось)", reason, left))
+	if left > 0 {
+		h.flash(w, r, "err", fmt.Sprintf("%s. Осталось попыток: %d", text, left))
+	} else {
+		// Про блокировку страница входа скажет сама.
+		h.notifyAsync("auth-burst:"+ip+":"+time.Now().Format("2006-01-02T15:04"), "auth.failed_burst", "warn",
+			"Failed login burst",
+			fmt.Sprintf("IP %s заблокирован после серии неудачных входов", ip),
+			map[string]string{"username": username, "ip": ip})
+	}
+	http.Redirect(w, r, "/login", http.StatusFound)
+}
+
+func (h *Handler) loginPost2FA(w http.ResponseWriter, r *http.Request, uid int) {
+	user, err := appdb.GetUserByID(h.db, uid)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		h.loginDBError(w, r, err)
+		return
+	}
 	if user == nil || !user.IsActive || !user.TOTPEnabled {
 		h.clearPending2FA(w, r)
 		h.flash(w, r, "err", "2FA сессия недействительна")
@@ -111,16 +143,12 @@ func (h *Handler) loginPost2FA(w http.ResponseWriter, r *http.Request, uid int) 
 		recoveryUsed = ok
 	}
 	if !ok {
-		security.RL.Register(ip)
-		left := security.RL.Left(ip)
-		appdb.LogAuth(h.db, user.Username, ip, false, fmt.Sprintf("Неверный 2FA код (%d попыток осталось)", left))
-		h.flash(w, r, "err", "Неверный 2FA или recovery код")
-		http.Redirect(w, r, "/login", http.StatusFound)
+		h.loginFailed(w, r, user.Username, "Неверный 2FA код", "Неверный 2FA или recovery код")
 		return
 	}
 	reason := ""
 	if recoveryUsed {
-		reason = "Login with recovery code"
+		reason = appdb.RecoveryLoginReason
 	}
 	h.completeLogin(w, r, user, reason)
 	http.Redirect(w, r, "/", http.StatusFound)
@@ -160,8 +188,14 @@ func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, user *mo
 	s.Values["role"] = user.Role
 	s.Values["last_activity"] = time.Now().Unix()
 	s.Values["csrf_token"] = security.GenerateToken()
-	s.Save(r, w)
+	s.Values[mw.PasswordKey] = security.PasswordFingerprint(user.PasswordHash)
+	if err := s.Save(r, w); err != nil {
+		log.Printf("login: session is not saved: uid=%d err=%v", user.ID, err)
+	}
 	appdb.LogAuth(h.db, user.Username, r.RemoteAddr, true, reason)
+	if err := appdb.UpdateUserLogin(h.db, user.Username, r.RemoteAddr); err != nil {
+		log.Printf("login: last login is not saved: uid=%d err=%v", user.ID, err)
+	}
 }
 
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {

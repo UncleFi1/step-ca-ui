@@ -105,10 +105,7 @@
     </div>
     <div>
       <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px">Обновления</div>
-      <div style="font-size:14px;font-weight:600">
-        <span class="badge ok">Актуально</span>
-      </div>
-      <div style="font-size:11px;color:var(--muted);margin-top:4px">
+      <div style="font-size:12px">
         <a href="https://github.com/UncleFi1/step-ca-ui/releases" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none">Список релизов &rarr;</a>
       </div>
     </div>
@@ -127,11 +124,16 @@
       <td><strong>{{.Name}}</strong></td>
       <td><code>{{.Domain}}</code></td>
       <td>{{fmtTime .ExpiresAt}}</td>
-      <td><span class="badge {{badgeClass .ExpiresAt}}">{{daysLeft .ExpiresAt}} дн.</span></td>
+      <td><span class="badge {{badgeClass .ExpiresAt}}">{{if gt (daysLeft .ExpiresAt) 0}}{{daysLeft .ExpiresAt}} дн.{{else}}истёк{{end}}</span></td>
       <td><span class="badge gray">{{.KeyType}}</span></td>
       <td>
         {{if hasRole $.Session.Role "manager"}}
-        <a href="/renew/{{.ID}}" class="btn btn-warn btn-sm confirm-renew" data-name="{{.Name}}">Перевыпустить</a>
+        <form method="POST" action="/renew/{{.ID}}" style="display:inline"
+          data-confirm="Перевыпустить сертификат &quot;{{.Name}}&quot;? Текущий файл будет заменён новым."
+          data-confirm-btn="Перевыпустить" data-confirm-class="warning" data-confirm-title="Перевыпуск сертификата">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="btn btn-warn btn-sm">Перевыпустить</button>
+        </form>
         <a href="/download/cert/{{.ID}}" class="btn btn-ghost btn-sm">CRT</a>
         {{end}}
       </td>
@@ -143,21 +145,4 @@
   </table>
   </div>
 </div>
-
-<script>
-document.querySelectorAll('.confirm-renew').forEach(function(el){
-  el.addEventListener('click',function(e){
-    e.preventDefault();
-    var href=this.getAttribute('href'),name=this.getAttribute('data-name')||'сертификат';
-    var f=document.createElement('form');
-    f.setAttribute('data-confirm','Перевыпустить сертификат "'+name+'"? Текущий файл будет заменён новым.');
-    f.setAttribute('data-confirm-btn','Перевыпустить');
-    f.setAttribute('data-confirm-class','warning');
-    f.setAttribute('data-confirm-title','Перевыпуск сертификата');
-    f.submit=function(){window.location.href=href;};
-    document.body.appendChild(f);
-    f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
-  });
-});
-</script>
 {{end}}

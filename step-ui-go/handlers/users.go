@@ -1,24 +1,73 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"net/mail"
+	"path"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	appdb "step-ui/db"
 	"step-ui/security"
 )
 
+func validRole(role string) bool {
+	return role == "viewer" || role == "manager" || role == "admin"
+}
+
+func checkUsername(name string) error {
+	if name == "" {
+		return errors.New("Логин не может быть пустым")
+	}
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, unicode.IsControl) {
+		return errors.New("Логин длиннее 100 символов или содержит недопустимые")
+	}
+	return nil
+}
+
+// checkEmail принимает только сам адрес, без имени и переводов строки: он
+// попадает в заголовки письма.
+func checkEmail(email string) error {
+	if email == "" {
+		return nil
+	}
+	if a, err := mail.ParseAddress(email); err != nil || a.Address != email || len(email) > 200 {
+		return errors.New("Некорректный email")
+	}
+	return nil
+}
+
+// usersReturnPath не выпускает за пределы раздела пользователей: иначе ссылкой
+// можно было бы увести администратора на чужой сайт.
+func usersReturnPath(p string) string {
+	if strings.HasPrefix(p, "/admin/users") && path.Clean(p) == p && !strings.ContainsAny(p, "\\?#") {
+		return p
+	}
+	return "/admin/users"
+}
+
+// saveFailed сообщает, что изменение не записалось.
+func (h *Handler) saveFailed(w http.ResponseWriter, r *http.Request, err error) {
+	log.Printf("save failed: path=%s action=%s err=%v", r.URL.Path, r.FormValue("action"), err)
+	h.flash(w, r, "err", "Не удалось сохранить: база данных вернула ошибку")
+}
+
 func (h *Handler) Users(w http.ResponseWriter, r *http.Request) {
-	users, _ := appdb.GetAllUsers(h.db)
+	users, err := appdb.GetAllUsers(h.db)
 	since := time.Now().Add(-24 * time.Hour)
 	failCounts := map[int]int{}
 	for _, u := range users {
-		failCounts[u.ID] = appdb.GetFailCount(h.db, u.Username, since)
+		failCounts[u.ID] = appdb.GetFailCount(h.db, u, since)
 	}
 	data := h.base(w, r, "admin_users")
+	h.showDBError(data, err)
 	data["Users"] = users
 	data["FailCounts"] = failCounts
 	h.render(w, "admin_users", data)
@@ -28,109 +77,119 @@ func (h *Handler) UsersPost(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCSRF(w, r, "/admin/users") {
 		return
 	}
-	si := h.sessionInfo(r)
-	action := r.FormValue("action")
-	switch action {
+	h.changeUser(w, r)
+	http.Redirect(w, r, usersReturnPath(r.FormValue("return_to")), http.StatusFound)
+}
+
+func (h *Handler) changeUser(w http.ResponseWriter, r *http.Request) {
+	switch r.FormValue("action") {
 	case "create":
 		username := trimStr(r.FormValue("username"))
-		password := trimStr(r.FormValue("password"))
+		password := r.FormValue("password")
 		role := r.FormValue("role")
 		if username == "" || password == "" {
 			h.flash(w, r, "err", "Заполните все поля")
-			break
+			return
 		}
-		if ok, msg := security.ValidatePassword(password); !ok {
+		if err := checkUsername(username); err != nil {
+			h.flash(w, r, "err", err.Error())
+			return
+		}
+		if !validRole(role) {
+			h.flash(w, r, "err", "Неизвестная роль")
+			return
+		}
+		if ok, msg := security.ValidatePassword(password, username); !ok {
 			h.flash(w, r, "err", msg)
-			break
+			return
 		}
-		if err := appdb.CreateUser(h.db, username, security.HashPassword(password), role); err != nil {
+		err := appdb.CreateUser(h.db, username, security.HashPassword(password), role)
+		if appdb.IsDuplicate(err) {
 			h.flash(w, r, "err", "Пользователь уже существует")
-		} else {
-			h.auditSecurity(r, fmt.Sprintf("user.create target=%s role=%s", username, role))
-			h.flash(w, r, "ok", "Пользователь "+username+" создан")
+			return
 		}
-
-	case "delete":
-		uid, _ := strconv.Atoi(r.FormValue("uid"))
-		if uid == si.UserID {
-			h.flash(w, r, "err", "Нельзя удалить себя")
-			break
+		if err != nil {
+			h.saveFailed(w, r, err)
+			return
 		}
-		target, _ := appdb.GetUserByID(h.db, uid)
-		appdb.DeleteUser(h.db, uid)
-		if target != nil {
-			h.auditSecurity(r, fmt.Sprintf("user.delete target=%s uid=%d", target.Username, uid))
-		} else {
-			h.auditSecurity(r, fmt.Sprintf("user.delete uid=%d", uid))
-		}
-		h.flash(w, r, "ok", "Пользователь удалён")
-
-	case "change_role":
-		uid, _ := strconv.Atoi(r.FormValue("uid"))
-		role := r.FormValue("role")
-		if uid == si.UserID {
-			h.flash(w, r, "err", "Нельзя изменить свою роль")
-			break
-		}
-		if role == "viewer" || role == "manager" || role == "admin" {
-			appdb.UpdateUserRole(h.db, uid, role)
-			target, _ := appdb.GetUserByID(h.db, uid)
-			if target != nil {
-				h.auditSecurity(r, fmt.Sprintf("user.change_role target=%s uid=%d role=%s", target.Username, uid, role))
-			} else {
-				h.auditSecurity(r, fmt.Sprintf("user.change_role uid=%d role=%s", uid, role))
-			}
-			h.flash(w, r, "ok", "Роль обновлена")
-		}
-
-	case "toggle_active":
-		uid, _ := strconv.Atoi(r.FormValue("uid"))
-		if uid == si.UserID {
-			h.flash(w, r, "err", "Нельзя заблокировать себя")
-			break
-		}
-		u, _ := appdb.GetUserByID(h.db, uid)
-		if u != nil {
-			newState := !u.IsActive
-			appdb.UpdateUserActive(h.db, uid, newState)
-			if newState {
-				h.auditSecurity(r, fmt.Sprintf("user.unblock target=%s uid=%d", u.Username, uid))
-				h.flash(w, r, "ok", "Пользователь разблокирован")
-			} else {
-				h.auditSecurity(r, fmt.Sprintf("user.block target=%s uid=%d", u.Username, uid))
-				h.flash(w, r, "ok", "Пользователь заблокирован")
-			}
-		}
+		h.auditSecurity(r, fmt.Sprintf("user.create target=%s role=%s", username, role))
+		h.flash(w, r, "ok", "Пользователь "+username+" создан. При первом входе он задаст свой пароль")
+		return
 
 	case "unblock_ip":
-		ip := r.FormValue("target_ip")
-		if ip != "" {
+		if ip := r.FormValue("target_ip"); ip != "" {
 			security.RL.Clear(ip)
 			h.auditSecurity(r, fmt.Sprintf("ip.unblock target=%s", ip))
 			h.flash(w, r, "ok", fmt.Sprintf("IP %s разблокирован", ip))
 		}
+		return
+	}
+
+	// Остальные действия меняют существующего пользователя.
+	uid, _ := strconv.Atoi(r.FormValue("uid"))
+	u, err := appdb.GetUserByID(h.db, uid)
+	if err != nil {
+		log.Printf("user uid=%d: %v", uid, err)
+		h.flash(w, r, "err", "Пользователь не найден")
+		return
+	}
+	self := uid == h.sessionInfo(r).UserID
+	done := func(err error, audit, text string) {
+		if err != nil {
+			h.saveFailed(w, r, err)
+			return
+		}
+		h.auditSecurity(r, fmt.Sprintf("%s target=%s uid=%d", audit, u.Username, uid))
+		h.flash(w, r, "ok", text)
+	}
+
+	switch r.FormValue("action") {
+	case "delete":
+		if self {
+			h.flash(w, r, "err", "Нельзя удалить себя")
+			return
+		}
+		done(appdb.DeleteUser(h.db, uid), "user.delete", "Пользователь удалён, его события остались в журнале")
+
+	case "change_role":
+		role := r.FormValue("role")
+		if self {
+			h.flash(w, r, "err", "Нельзя изменить свою роль")
+			return
+		}
+		if !validRole(role) {
+			h.flash(w, r, "err", "Неизвестная роль")
+			return
+		}
+		done(appdb.UpdateUserRole(h.db, uid, role), "user.change_role role="+role, "Роль обновлена")
+
+	case "toggle_active":
+		if self {
+			h.flash(w, r, "err", "Нельзя заблокировать себя")
+			return
+		}
+		if u.IsActive {
+			done(appdb.UpdateUserActive(h.db, uid, false), "user.block", "Пользователь заблокирован")
+			return
+		}
+		if u.ExpiresAt != nil && time.Now().After(*u.ExpiresAt) {
+			h.flash(w, r, "err", "Срок временного пользователя истёк, создайте нового")
+			return
+		}
+		done(appdb.UpdateUserActive(h.db, uid, true), "user.unblock", "Пользователь разблокирован")
 
 	case "reset_password":
-		uid, _ := strconv.Atoi(r.FormValue("uid"))
-		newPW := trimStr(r.FormValue("new_password"))
-		if ok, msg := security.ValidatePassword(newPW); !ok {
+		newPW := r.FormValue("new_password")
+		if ok, msg := security.ValidatePassword(newPW, u.Username); !ok {
 			h.flash(w, r, "err", msg)
-			break
+			return
 		}
-		appdb.UpdateUserPassword(h.db, uid, security.HashPassword(newPW))
-		target, _ := appdb.GetUserByID(h.db, uid)
-		if target != nil {
-			h.auditSecurity(r, fmt.Sprintf("user.reset_password target=%s uid=%d", target.Username, uid))
-		} else {
-			h.auditSecurity(r, fmt.Sprintf("user.reset_password uid=%d", uid))
+		text := "Пароль сброшен. При входе пользователь задаст свой"
+		if self {
+			text = "Пароль сброшен"
 		}
-		h.flash(w, r, "ok", "Пароль сброшен")
+		done(appdb.UpdateUserPassword(h.db, uid, security.HashPassword(newPW), !self), "user.reset_password", text)
 	}
-	returnTo := r.FormValue("return_to")
-	if returnTo == "" {
-		returnTo = "/admin/users"
-	}
-	http.Redirect(w, r, returnTo, http.StatusFound)
 }
 
 func (h *Handler) UserProfile(w http.ResponseWriter, r *http.Request) {
@@ -140,23 +199,17 @@ func (h *Handler) UserProfile(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/users", http.StatusFound)
 		return
 	}
-	logs, _ := appdb.GetUserAuthLogs(h.db, u.Username, 50)
-	ok, _ := appdb.GetAuthStats(h.db)
-	totalOK := 0
-	totalFail := 0
-	for _, l := range logs {
-		if l.Success {
-			totalOK++
-		} else {
-			totalFail++
-		}
+	logs, logsErr := appdb.GetUserAuthLogs(h.db, u, 50)
+	totalOK, totalFail, err := appdb.GetUserLoginStats(h.db, u)
+	if err == nil {
+		err = logsErr
 	}
-	_ = ok
 	ipBlocked := false
 	if u.LastIP != nil && *u.LastIP != "" {
 		ipBlocked = security.RL.IsBlocked(*u.LastIP)
 	}
 	data := h.base(w, r, "admin_users")
+	h.showDBError(data, err)
 	data["U"] = u
 	data["Logs"] = logs
 	data["TotalOK"] = totalOK
@@ -199,22 +252,31 @@ func (h *Handler) ProfilePost(w http.ResponseWriter, r *http.Request) {
 		username := trimStr(r.FormValue("username"))
 		displayName := trimStr(r.FormValue("display_name"))
 		email := trimStr(r.FormValue("email"))
-		if username == "" {
-			h.flash(w, r, "err", "Логин не может быть пустым")
+		err := checkUsername(username)
+		if err == nil {
+			err = checkEmail(email)
+		}
+		if err == nil && utf8.RuneCountInString(displayName) > 100 {
+			err = errors.New("Имя длиннее 100 символов")
+		}
+		if err != nil {
+			h.flash(w, r, "err", err.Error())
 			http.Redirect(w, r, "/profile", http.StatusFound)
 			return
 		}
-		// Проверим что логин не занят другим пользователем
-		exists, _ := appdb.UsernameExistsExceptID(h.db, username, si.UserID)
-		if exists {
+		err = appdb.UpdateUserInfo(h.db, si.UserID, username, displayName, email)
+		if appdb.IsDuplicate(err) {
 			h.flash(w, r, "err", "Пользователь с таким логином уже существует")
 			http.Redirect(w, r, "/profile", http.StatusFound)
 			return
 		}
-		if err := appdb.UpdateUserInfo(h.db, si.UserID, username, displayName, email); err != nil {
-			h.flash(w, r, "err", "Ошибка при обновлении: "+err.Error())
+		if err != nil {
+			h.saveFailed(w, r, err)
 			http.Redirect(w, r, "/profile", http.StatusFound)
 			return
+		}
+		if username != si.Username {
+			h.auditSecurity(r, fmt.Sprintf("user.rename uid=%d new=%s", si.UserID, username))
 		}
 		// Обновляем username в сессии
 		s := h.sess(r)
@@ -226,8 +288,8 @@ func (h *Handler) ProfilePost(w http.ResponseWriter, r *http.Request) {
 
 	case "change_password", "":
 		current := r.FormValue("current_password")
-		newPW := trimStr(r.FormValue("new_password"))
-		confirm := trimStr(r.FormValue("confirm_password"))
+		newPW := r.FormValue("new_password")
+		confirm := r.FormValue("confirm_password")
 
 		u, _ := appdb.GetUserByID(h.db, si.UserID)
 		if u == nil || !security.VerifyPassword(current, u.PasswordHash) {
@@ -235,18 +297,17 @@ func (h *Handler) ProfilePost(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/profile", http.StatusFound)
 			return
 		}
-		if newPW != confirm {
-			h.flash(w, r, "err", "Пароли не совпадают")
-			http.Redirect(w, r, "/profile", http.StatusFound)
-			return
-		}
-		if ok, msg := security.ValidatePassword(newPW); !ok {
+		if msg := newPasswordError(u, newPW, confirm); msg != "" {
 			h.flash(w, r, "err", msg)
 			http.Redirect(w, r, "/profile", http.StatusFound)
 			return
 		}
-		appdb.UpdateUserPassword(h.db, si.UserID, security.HashPassword(newPW))
-		h.flash(w, r, "ok", "Пароль успешно изменён")
+		if err := h.setOwnPassword(r, u, newPW); err != nil {
+			h.saveFailed(w, r, err)
+			http.Redirect(w, r, "/profile", http.StatusFound)
+			return
+		}
+		h.flash(w, r, "ok", "Пароль изменён. На других устройствах нужно войти заново")
 		http.Redirect(w, r, "/profile", http.StatusFound)
 		return
 	}

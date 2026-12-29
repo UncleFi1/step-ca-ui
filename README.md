@@ -96,7 +96,7 @@ The whole thing takes 2–4 minutes on a fresh VM.
 **Software:**
 - Linux kernel 4.4+ (Ubuntu 20.04+, Debian 11+, CentOS Stream 9+, Rocky 9+, Alma 9+)
 - Docker Engine 20.10+ with Compose plugin v2+
-- Open ports: `443/tcp` (HTTPS UI), optionally `9000/tcp` (step-ca API)
+- Open ports: `443/tcp` (HTTPS UI), `9080/tcp` (revocation list, HTTP), optionally `9443/tcp` (step-ca API)
 
 > Untested but should work: macOS / Windows via Docker Desktop (development only). \
 > **Not supported:** shared hosting without Docker, Raspberry Pi Zero (insufficient RAM).
@@ -123,12 +123,13 @@ The whole thing takes 2–4 minutes on a fresh VM.
                   SQL ◄──────┘     └──────► HTTPS API
                              │     │
                           ┌──▼──┐ ┌▼──────────┐
-                          │ pg  │ │ step-ca   │  port 9000
+                          │ pg  │ │ step-ca   │  port 9443
                           │ 16  │ │ (PKI)     │
                           └─────┘ └───────────┘
 
    step-ui exposes :443  →  internally redirects to :8443
-   step-ca exposes :9000 →  internal-only by default
+   step-ca exposes :9443 →  step-ca API
+   step-ca exposes :9080 →  revocation list (CRL) only
 ```
 
 ## Roles
@@ -147,8 +148,12 @@ The whole thing takes 2–4 minutes on a fresh VM.
 - ✅ **Rate limiting** — 5 failed login attempts → 15-minute IP block
 - ✅ **Security headers** — CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, optional HSTS
 - ✅ **Session timeout** — 8 hours, sliding
-- ✅ **Login audit log** — every login attempt is recorded with IP and User-Agent
+- ✅ **Login audit log** — every login attempt is recorded with IP and User-Agent and is kept after the user is deleted
+- ✅ **Revocation list (CRL)** — enabled, its address is written into every new certificate
+- ✅ **No privileged mode** — containers run with ordinary Docker permissions
 - ✅ **Self-signed TLS** — auto-generated on first boot, 10-year validity
+- ✅ **Own password at first login** — a password from the installer or an administrator only opens the page to change it
+- ✅ **Strong passwords** — at least 12 characters with an uppercase and a lowercase letter, a digit and a symbol; no login or common words inside
 - ✅ **Password hashing** — bcrypt for new/updated passwords, with transparent migration from legacy SHA-256 hashes on next successful login
 
 > 🔒 **Production tip:** put step-ui behind a reverse proxy (Caddy/nginx) with a real TLS certificate, restrict access via VPN/Tailscale, and back up the `step-ca-data` volume regularly.
@@ -160,13 +165,18 @@ All configuration lives in `.env`. The installer creates this file for you, but 
 ```env
 HOST_IP=192.168.1.100              # SAN in self-signed cert; step-ca DNS
 UI_HTTPS_PORT=443                  # external HTTPS port
+CRL_HTTP_PORT=9080                 # port where clients download the revocation list
+STEPCA_CRL_ENABLED=true            # false turns the revocation list off
+STEPCA_CRL_URL=                    # list address in certificates, default http://HOST_IP:CRL_HTTP_PORT/1.0/crl
 PROVISIONER=admin                  # step-ca provisioner identifier
 CA_PASSWORD=<generated>            # step-ca provisioner password
 STEP_CA_IMAGE=smallstep/step-ca:0.30.2 # pinned step-ca image
 SECRET_KEY=<generated>             # session/CSRF signing key
 SESSION_SECURE=true                # secure session cookie over HTTPS
 ENABLE_HSTS=false                  # enable only when using a trusted TLS certificate
-POSTGRES_PASSWORD=<generated>      # database password
+TRUSTED_PROXIES=                   # IPs or CIDRs of your reverse proxy, if any
+PUBLIC_URL=                        # address used in e-mails, default https://HOST_IP:UI_HTTPS_PORT
+POSTGRES_PASSWORD=<generated>      # database password, change it with rotate-db-password.sh
 TZ=UTC                             # container timezone
 STEPCA_DEFAULT_TLS_CERT_DURATION=8760h
 STEPCA_MAX_TLS_CERT_DURATION=87600h
@@ -210,13 +220,62 @@ Backups include PostgreSQL, `step-ca-data`, Step-CA UI data/certs/uploads and
 </details>
 
 <details>
+<summary><b>How do I change the PostgreSQL password?</b></summary>
+
+PostgreSQL remembers the password on the first start, so editing `.env` is not enough: the database keeps the old one. First check that everything is ready:
+
+```bash
+sudo bash ./rotate-db-password.sh --check --lang en
+```
+Then change the password:
+```bash
+sudo bash ./rotate-db-password.sh --lang en
+```
+The script generates a random password, saves it in the database and in `.env`, and restarts `step-ui` (the UI is down for up to a minute). If `step-ui` does not come up, the previous password is restored. An update with `install.sh` changes the password by itself when `.env` has one from the project examples.
+</details>
+
+<details>
+<summary><b>How do clients learn that a certificate is revoked?</b></summary>
+
+`step-ca` publishes a revocation list (CRL) at `http://HOST_IP:9080/1.0/crl` and writes this address into every new certificate. Open port `9080/tcp` for the clients.
+
+- The list is updated right after a revocation, but clients keep a downloaded copy for up to a day.
+- Whether a client checks the CRL is up to the client. Browsers often do not, and nginx, OpenVPN and similar software need the check turned on.
+- Certificates issued before the CRL was enabled have no list address. Reissue them if revocation matters for them.
+- If `HOST_IP` changes, old certificates still point to the previous address. To avoid that, set `STEPCA_CRL_URL` to a DNS name.
+- A provisioner with its own certificate template is left alone: add `"crlDistributionPoints"` to it yourself.
+
+`Admin -> CA integrity` shows the state of the list.
+</details>
+
+<details>
+<summary><b>The installer says the containers run privileged</b></summary>
+
+This happens when Docker runs inside LXC, usually on Proxmox: recent runc versions cannot start an ordinary container there (`open sysctl net.ipv4.ip_unprivileged_port_start: permission denied`). The installer detects this and enables `docker-compose.privileged.yml` to keep the system working.
+
+`privileged` gives a container almost full access to the host, so it is better to fix the cause: update Proxmox and its `lxc-pve` package, or move Docker to a virtual machine. See the [Proxmox forum thread](https://forum.proxmox.com/threads/docker-inside-lxc-net-ipv4-ip_unprivileged_port_start-error.175437/). Then run the update again and the installer switches back to the ordinary mode.
+
+Another error inside LXC is `Could not check if docker-default AppArmor profile was loaded`, or `unable to apply apparmor profile` during a build. Docker tries to load an AppArmor profile, which is forbidden from inside LXC. `privileged` is not needed here, tell Docker that it runs inside a container:
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d
+printf '[Service]\nEnvironment=container=lxc\n' | sudo tee /etc/systemd/system/docker.service.d/10-lxc.conf
+sudo systemctl daemon-reload && sudo systemctl restart docker
+```
+
+If you use `docker compose` without the installer, add this to `.env`:
+```env
+COMPOSE_FILE=docker-compose.yml:docker-compose.privileged.yml
+```
+</details>
+
+<details>
 <summary><b>How do I reset the admin password?</b></summary>
 
 ```bash
 sudo docker compose exec postgres psql -U stepui -d stepui -c \
-  "UPDATE users SET password_hash = encode(sha256('newpass'::bytea), 'hex') WHERE username='admin';"
+  "UPDATE users SET password_hash = encode(sha256('newpass'::bytea), 'hex'), must_change_password = true WHERE username='admin';"
 ```
-Then log in with `admin` / `newpass` and change it from the UI.
+Then log in with `admin` / `newpass`, you will be asked to set your own password.
 The legacy SHA-256 reset value is accepted for recovery and is rehashed to bcrypt after login.
 </details>
 
@@ -230,6 +289,8 @@ Replace `step-ui-go/ssl/server.crt` and `server.key` with your own cert + key (e
 <summary><b>Can I run this behind Cloudflare / Caddy / nginx?</b></summary>
 
 Yes. Point your reverse proxy at `step-ui:8443` (HTTPS upstream) or change step-ui to plain HTTP and put TLS termination on the proxy. Set `X-Forwarded-Proto: https` so step-ui generates correct URLs.
+
+Set `TRUSTED_PROXIES` to your proxy's address (comma-separated IPs or CIDRs). Without it step-ui ignores `X-Forwarded-For`, sees every user under the proxy's address, and a failed-login block hits everyone at once.
 </details>
 
 <details>
@@ -239,6 +300,15 @@ Yes. Point your reverse proxy at `step-ui:8443` (HTTPS upstream) or change step-
 sudo ./install.sh --mode update --lang en
 ```
 The update mode creates a backup first, keeps existing Docker volumes, optionally checks out a selected tag, and runs migrations automatically on startup. Always check the [release notes](https://github.com/UncleFi1/step-ca-ui/releases) first — major versions may have breaking changes.
+
+**If you issued Let's Encrypt certificates with version 1.7.0 or older:** they are stored inside the container and are lost when it is recreated. Copy them before the update:
+```bash
+sudo docker cp step-ui:/opt/step-ui/le-certs ./le-certs-old
+```
+After the update put them into the new volume, then delete the copy — it contains private keys:
+```bash
+sudo docker cp ./le-certs-old/. step-ui:/opt/step-ui/le-certs/
+```
 </details>
 
 ## Contributing
@@ -263,7 +333,9 @@ When submitting:
 .
 ├── docker-compose.yml         # 3 services: postgres, step-ca, step-ui
 ├── .env.example               # configuration template
+├── docker-compose.privileged.yml # fallback for Docker inside LXC
 ├── install.sh                 # one-shot installer
+├── rotate-db-password.sh      # changes the PostgreSQL password
 ├── LICENSE                    # GPL-3.0
 ├── README.md                  # this file (English)
 ├── README.ru.md               # Russian translation

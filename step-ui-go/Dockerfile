@@ -28,7 +28,7 @@ COPY --from=builder /build/step-ui .
 COPY templates/ templates/
 COPY static/ static/
 
-RUN mkdir -p data certs uploads ssl
+RUN mkdir -p data certs uploads ssl le-certs
 
 COPY entrypoint.sh /entrypoint.sh
 RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
