@@ -7,8 +7,8 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Made with Go](https://img.shields.io/badge/Made%20with-Go%201.22-00ADD8.svg)](https://go.dev)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](https://docs.docker.com/compose/)
-[![Current version](https://img.shields.io/badge/version-v1.7.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.0)
-[![Latest release](https://img.shields.io/badge/release-v1.7.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
+[![Current version](https://img.shields.io/badge/version-v1.7.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.1)
+[![Latest release](https://img.shields.io/badge/release-v1.7.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
 
 [🇬🇧 English](README.md) · 🇷🇺 **Русский**
 
@@ -20,9 +20,16 @@
 
 ## Текущий релиз
 
-**Последняя стабильная версия:** [v1.7.0](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.0)
+**Последняя стабильная версия:** [v1.7.1](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.1)
+
+**В этом релизе исправлены проблемы безопасности, обновитесь.** Если пользуетесь Let's Encrypt, сначала прочитайте в [FAQ](#faq) пункт «Как обновиться на новую версию?»: там сказано, как сохранить эти сертификаты.
 
 Главное:
+- свой пароль обязателен сразу после первого входа, правила для паролей строже
+- отзыв сертификатов работает, адрес списка отзыва (CRL) записывается в каждый новый сертификат
+- контейнеры больше не работают в режиме privileged, пароля PostgreSQL по умолчанию больше нет
+- блокировка пользователя, смена роли или пароля сразу действует и в открытых сессиях
+- сертификаты Let's Encrypt не пропадают при обновлении контейнера и попадают в бэкап
 - ограниченная web-консоль администратора с predefined diagnostic-командами, таймаутом, лимитом вывода и audit log
 - доработка восстановления пароля: нейтральное сообщение, без раскрытия аккаунтов и с очисткой поля после отправки
 - восстановление пароля через SMTP-ссылку с TTL, rate limit и audit log

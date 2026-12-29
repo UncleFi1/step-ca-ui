@@ -7,8 +7,8 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Made with Go](https://img.shields.io/badge/Made%20with-Go%201.22-00ADD8.svg)](https://go.dev)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](https://docs.docker.com/compose/)
-[![Current version](https://img.shields.io/badge/version-v1.7.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.0)
-[![Latest release](https://img.shields.io/badge/release-v1.7.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
+[![Current version](https://img.shields.io/badge/version-v1.7.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.1)
+[![Latest release](https://img.shields.io/badge/release-v1.7.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
 
 🇬🇧 **English** · [🇷🇺 Русский](README.ru.md)
 
@@ -20,9 +20,16 @@
 
 ## Current Release
 
-**Latest stable:** [v1.7.0](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.0)
+**Latest stable:** [v1.7.1](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.1)
+
+**This release fixes security issues, please update.** If you use Let's Encrypt, first read "How do I update to a new version?" in the [FAQ](#faq): it tells how to keep those certificates.
 
 Highlights:
+- own password is required right after the first login, with stricter password rules
+- certificate revocation works, and a CRL address is written to every new certificate
+- containers no longer run as privileged, the default PostgreSQL password is gone
+- blocking a user, changing a role or a password takes effect in open sessions immediately
+- Let's Encrypt certificates survive container updates and are included in backups
 - restricted admin web console with predefined diagnostic commands, timeout, output limit and audit log
 - password recovery UX cleanup: neutral result message, no account enumeration and cleared identifier field after submit
 - password recovery with SMTP, expiring reset tokens, rate limiting and audit events
