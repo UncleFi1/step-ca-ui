@@ -63,7 +63,7 @@ func (h *Handler) LoginPost(w http.ResponseWriter, r *http.Request) {
 		security.VerifyAbsentUser(password)
 	}
 	if user == nil || !security.VerifyPassword(password, user.PasswordHash) {
-		h.loginFailed(w, r, username, "Неверный пароль", "Неверный логин или пароль")
+		h.loginFailed(w, r, user, username, "Неверный пароль", "Неверный логин или пароль")
 		return
 	}
 
@@ -104,9 +104,13 @@ func (h *Handler) loginDBError(w http.ResponseWriter, r *http.Request, err error
 }
 
 // loginFailed учитывает неудачную попытку: reason идёт в журнал, text — на экран.
-func (h *Handler) loginFailed(w http.ResponseWriter, r *http.Request, username, reason, text string) {
-	ip := r.RemoteAddr
-	security.RL.Register(ip)
+// user — nil, если такого логина нет.
+func (h *Handler) loginFailed(w http.ResponseWriter, r *http.Request, user *models.User, username, reason, text string) {
+	ip, id := r.RemoteAddr, 0
+	if user != nil {
+		id = user.ID
+	}
+	security.RL.RegisterFor(ip, id)
 	left := security.RL.Left(ip)
 	appdb.LogAuth(h.db, username, ip, false, fmt.Sprintf("%s (%d попыток осталось)", reason, left))
 	if left > 0 {
@@ -146,7 +150,7 @@ func (h *Handler) loginPost2FA(w http.ResponseWriter, r *http.Request, uid int) 
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
 	default:
-		h.loginFailed(w, r, user.Username, problem, problem)
+		h.loginFailed(w, r, user, user.Username, problem, problem)
 		return
 	}
 	if !recovery {
@@ -184,7 +188,7 @@ func (h *Handler) clearPending2FA(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, user *models.User, reason string) {
-	security.RL.Clear(r.RemoteAddr)
+	security.RL.Forget(r.RemoteAddr, user.ID)
 	s := h.sess(r)
 	s.Values = map[interface{}]interface{}{}
 	s.Values["user_id"] = user.ID

@@ -633,9 +633,10 @@ body.admin-mode .page-header h1 {
   content: "▾";
 }
 
-.terminal-command {
-  display: inline-block;
-  margin: 4px 0 10px;
+.admin-main .terminal-command {
+  display: block;
+  width: fit-content;
+  margin: 6px 0 14px;
   user-select: all;
   overflow-wrap: anywhere;
 }
@@ -646,17 +647,36 @@ body.admin-mode .page-header h1 {
 }
 
 .terminal-form-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin: 6px 0 10px;
+  display: grid;
+  grid-template-columns: 220px 160px auto;
+  grid-auto-flow: column;
+  grid-template-rows: auto auto;
+  justify-content: start;
+  gap: 6px 10px;
+  margin-bottom: 10px;
 }
 
-.terminal-form-row input {
-  width: 160px;
+.terminal-form-row button {
+  grid-row: 2;
+}
+
+.terminal-form-row #terminalCode {
   font-family: var(--mono);
   font-size: 16px;
   letter-spacing: 2px;
+}
+
+@media (max-width: 640px) {
+  .terminal-form-row {
+    grid-template: none;
+    grid-auto-flow: row;
+    justify-content: stretch;
+  }
+
+  .terminal-form-row button {
+    grid-row: auto;
+    margin-top: 6px;
+  }
 }
 
 .terminal-form p {

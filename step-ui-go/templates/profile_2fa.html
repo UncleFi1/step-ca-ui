@@ -22,6 +22,7 @@
     <div class="recovery-grid">
       {{range .RecoveryCodes}}<code>{{.}}</code>{{end}}
     </div>
+    {{if .TerminalReady}}<p class="security-copy">Вам доступен терминал сервера: <a href="/admin/console" style="color:var(--accent)">открыть консоль</a>.</p>{{end}}
     <div class="recovery-actions">
       <button type="button" class="btn btn-ghost" id="copyCodes">Скопировать</button>
       <a href="/profile" class="btn primary">Готово</a>
@@ -68,7 +69,7 @@ document.getElementById('copyCodes').addEventListener('click', function () {
           <img src="/profile/2fa/qr" width="220" height="220" alt="QR-код для приложения">
         </div>
         <div class="totp-confirm">
-          <p class="security-copy">Отсканируйте QR-код в приложении или введите ключ вручную. Затем введите код, который оно покажет.</p>
+          <p class="security-copy">Отсканируйте QR-код в приложении или введите ключ вручную. Затем введите свой пароль и код, который покажет приложение.</p>
           <div class="form-full">
             <label>Ключ для ручного ввода</label>
             <input type="text" value="{{.U.TOTPPendingSecret}}" readonly>
@@ -76,8 +77,12 @@ document.getElementById('copyCodes').addEventListener('click', function () {
           <form method="POST" action="/profile/2fa/confirm">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             <div class="form-full">
+              <label>Текущий пароль</label>
+              <input type="password" name="current_password" required autocomplete="current-password">
+            </div>
+            <div class="form-full">
               <label>Код из приложения</label>
-              <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required autofocus>
+              <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required>
             </div>
             <button class="btn primary" type="submit">Включить 2FA</button>
           </form>

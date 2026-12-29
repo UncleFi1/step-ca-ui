@@ -158,7 +158,7 @@ func (h *Handler) ResetPasswordPost(w http.ResponseWriter, r *http.Request) {
 	// Гасим ссылку до смены пароля: она должна сработать только один раз.
 	used, err := appdb.MarkPasswordResetTokenUsed(h.db, resetToken.ID)
 	if err == nil && used {
-		err = appdb.UpdateUserPassword(h.db, user.ID, security.HashPassword(newPW), false)
+		err = appdb.ResetUserPassword(h.db, user.ID, security.HashPassword(newPW), false)
 	}
 	if err != nil || !used {
 		log.Printf("password reset: uid=%d token used=%t err=%v", user.ID, used, err)

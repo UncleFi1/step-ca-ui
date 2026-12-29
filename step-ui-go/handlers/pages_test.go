@@ -23,7 +23,7 @@ func pageRow(q string) []driver.Value {
 	now := time.Now()
 	switch {
 	case strings.Contains(q, "FROM users WHERE id=$1"):
-		return []driver.Value{int64(1), "admin", "$2a$10$x", "admin", true, now, now, "10.0.0.1", "", "", "auto", false, "", "", nil, "", false}
+		return []driver.Value{int64(1), "admin", "$2a$10$x", "admin", true, now, now, "10.0.0.1", "", "", "auto", false, "", "", nil, "", false, false}
 	case strings.HasPrefix(q, "SELECT id,username,password_hash"):
 		return []driver.Value{int64(2), "bob", "x", "viewer", true, now, nil, nil, true}
 	case strings.HasPrefix(q, "SELECT COALESCE((SELECT require_2fa"):

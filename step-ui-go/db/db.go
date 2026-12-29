@@ -111,6 +111,9 @@ func InitSchema(d *sql.DB) error {
 	if _, err := d.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT DEFAULT ''`); err != nil {
 		return err
 	}
+	if _, err := d.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS terminal_hold BOOLEAN NOT NULL DEFAULT false`); err != nil {
+		return err
+	}
 	if _, err := d.Exec(`
 		CREATE TABLE IF NOT EXISTS user_recovery_codes (
 			id SERIAL PRIMARY KEY,
@@ -181,14 +184,15 @@ const defaultAdminPassword = "Admin123!"
 
 // RequireOwnAdminPassword заставит сменить пароль администраторов, у которых он
 // остался от установки: он лежит в .env и credentials.txt. Проверка идёт при каждом
-// запуске, поэтому касается и установок, сделанных прежними версиями.
+// запуске, поэтому касается и установок, сделанных прежними версиями. Пароль по умолчанию
+// знает кто угодно, поэтому с ним ещё и терминал сервера ждёт подтверждения.
 func RequireOwnAdminPassword(d *sql.DB, initial ...string) error {
-	rows, err := d.Query(`SELECT id,password_hash FROM users WHERE role='admin' AND NOT must_change_password`)
+	rows, err := d.Query(`SELECT id,password_hash FROM users WHERE role='admin'`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var ids []int
+	found := map[int]bool{} // у кого пароль от установки → общеизвестный ли он
 	for rows.Next() {
 		var id int
 		var hash string
@@ -197,7 +201,7 @@ func RequireOwnAdminPassword(d *sql.DB, initial ...string) error {
 		}
 		for _, pw := range initial {
 			if pw != "" && security.VerifyPassword(pw, hash) {
-				ids = append(ids, id)
+				found[id] = pw == defaultAdminPassword
 				break
 			}
 		}
@@ -205,8 +209,8 @@ func RequireOwnAdminPassword(d *sql.DB, initial ...string) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, id := range ids {
-		if _, err := d.Exec(`UPDATE users SET must_change_password=true WHERE id=$1`, id); err != nil {
+	for id, public := range found {
+		if _, err := d.Exec(`UPDATE users SET must_change_password=true, terminal_hold=terminal_hold OR $2 WHERE id=$1`, id, public); err != nil {
 			return err
 		}
 	}
@@ -236,11 +240,11 @@ func GetUserByID(d *sql.DB, id int) (*models.User, error) {
 	err := d.QueryRow(`SELECT id, username, password_hash, role, is_active, created_at, last_login, last_ip,
 		COALESCE(display_name,''), COALESCE(email,''), COALESCE(theme,'dark'),
 		COALESCE(totp_enabled,false), COALESCE(totp_secret,''), COALESCE(totp_pending_secret,''), expires_at,
-		COALESCE((SELECT require_2fa FROM security_settings),''), must_change_password
+		COALESCE((SELECT require_2fa FROM security_settings),''), must_change_password, terminal_hold
 		FROM users WHERE id=$1`, id).Scan(
 		&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.IsActive,
 		&u.CreatedAt, &u.LastLogin, &u.LastIP, &displayName, &email, &theme,
-		&u.TOTPEnabled, &u.TOTPSecret, &u.TOTPPendingSecret, &u.ExpiresAt, &require2FA, &u.MustChangePassword,
+		&u.TOTPEnabled, &u.TOTPSecret, &u.TOTPPendingSecret, &u.ExpiresAt, &require2FA, &u.MustChangePassword, &u.TerminalHold,
 	)
 	if err != nil {
 		return nil, err
@@ -280,8 +284,11 @@ func CreateUser(d *sql.DB, username, passwordHash, role string) error {
 	return err
 }
 
+// UpdateUserRole меняет роль. Временный пользователь, который стал администратором, меняет и
+// выданный пароль, см. CreateTempUser.
 func UpdateUserRole(d *sql.DB, id int, role string) error {
-	_, err := d.Exec(`UPDATE users SET role=$1 WHERE id=$2`, role, id)
+	_, err := d.Exec(`UPDATE users SET role=$1, must_change_password = must_change_password
+		OR ($3 AND COALESCE(is_temporary, false) AND role IS DISTINCT FROM 'admin') WHERE id=$2`, role, id, role == "admin")
 	return err
 }
 
@@ -290,10 +297,17 @@ func UpdateUserActive(d *sql.DB, id int, active bool) error {
 	return err
 }
 
-// UpdateUserPassword записывает новый пароль. mustChange — пароль выдан другим
-// человеком, и владелец должен заменить его при входе.
-func UpdateUserPassword(d *sql.DB, id int, hash string, mustChange bool) error {
-	_, err := d.Exec(`UPDATE users SET password_hash=$1, must_change_password=$2 WHERE id=$3`, hash, mustChange, id)
+// UpdateUserPassword записывает пароль, который выбрал сам пользователь.
+func UpdateUserPassword(d *sql.DB, id int, hash string) error {
+	_, err := d.Exec(`UPDATE users SET password_hash=$1, must_change_password=false WHERE id=$2`, hash, id)
+	return err
+}
+
+// ResetUserPassword записывает пароль, заданный без знания прежнего: администратором или
+// по ссылке из письма. mustChange — владелец должен заменить его при входе. Терминал после
+// этого подтверждают на сервере, даже если 2FA осталась прежней: её секрет есть в бэкапе.
+func ResetUserPassword(d *sql.DB, id int, hash string, mustChange bool) error {
+	_, err := d.Exec(`UPDATE users SET password_hash=$1, must_change_password=$2, terminal_hold=true WHERE id=$3`, hash, mustChange, id)
 	return err
 }
 
@@ -322,6 +336,15 @@ func UpdateUserTOTPPending(d *sql.DB, id int, secret string) error {
 func EnableUserTOTP(d *sql.DB, id int, secret string) error {
 	_, err := d.Exec(`UPDATE users SET totp_enabled=true, totp_secret=$1, totp_pending_secret='' WHERE id=$2`, secret, id)
 	return err
+}
+
+// ResetUserTOTP снимает 2FA с чужого аккаунта. Терминал закрываем до этого: при сбое между
+// запросами он не должен остаться доступным.
+func ResetUserTOTP(d *sql.DB, id int) error {
+	if _, err := d.Exec(`UPDATE users SET terminal_hold=true WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return DisableUserTOTP(d, id)
 }
 
 func DisableUserTOTP(d *sql.DB, id int) error {
@@ -657,14 +680,15 @@ type TempUserRow struct {
 	Note      string
 }
 
-// CreateTempUser создаёт временного пользователя (is_temporary=true)
+// CreateTempUser создаёт временного пользователя (is_temporary=true). Администратор сразу меняет
+// выданный пароль: иначе с ним остался бы тот, кто этот пароль выдал.
 func CreateTempUser(db *sql.DB, username, passwordHash, role string, expiresAt time.Time, note string) (int, error) {
 	var id int
 	err := db.QueryRow(`
-		INSERT INTO users (username, password_hash, role, is_active, is_temporary, expires_at, temp_note, created_at)
-		VALUES ($1, $2, $3, true, true, $4, $5, NOW())
+		INSERT INTO users (username, password_hash, role, is_active, is_temporary, expires_at, temp_note, created_at, must_change_password)
+		VALUES ($1, $2, $3, true, true, $4, $5, NOW(), $6)
 		RETURNING id
-	`, username, passwordHash, role, expiresAt, note).Scan(&id)
+	`, username, passwordHash, role, expiresAt, note, role == "admin").Scan(&id)
 	return id, err
 }
 

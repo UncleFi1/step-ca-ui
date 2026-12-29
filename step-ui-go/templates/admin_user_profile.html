@@ -57,6 +57,7 @@
       </div>
     </div>
 
+    {{if ne .U.ID .Session.UserID}}
     <div class="card">
       <div class="card-header"><h3>Сбросить пароль</h3></div>
       <div class="card-body">
@@ -70,6 +71,7 @@
         </form>
       </div>
     </div>
+    {{end}}
 
     <div class="card">
       <div class="card-header"><h3>Управление доступом</h3></div>

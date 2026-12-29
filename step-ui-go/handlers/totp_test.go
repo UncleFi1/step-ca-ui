@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
@@ -80,6 +81,9 @@ func TestLoginWithCode(t *testing.T) {
 	if to, _ := s.login("totp_code", code[:3]+" "+code[3:]); to != "/" {
 		t.Fatalf("right code leads to %s", to)
 	}
+	if left := security.RL.Left("127.0.0.1"); left != security.LimitCount {
+		t.Errorf("%d attempts left: own mistakes in the code are not forgotten", left)
+	}
 	if html := s.get("/admin/console"); !strings.Contains(html, "terminalForm") {
 		t.Fatal("not logged in after the right code")
 	}
@@ -152,10 +156,20 @@ func TestEnable2FA(t *testing.T) {
 	s.get("/test-login")
 	s.secret = secret
 
-	if to, _ := s.post("/profile/2fa/confirm", url.Values{"totp_code": {"000000"}}); to != "/profile/2fa" || s.db.saw(enable2FA) {
-		t.Fatalf("a wrong code enables 2FA: to %s", to)
+	if html := s.get("/admin/console"); strings.Contains(html, "terminalForm") {
+		t.Fatal("the terminal is offered without 2FA")
 	}
-	_, html := s.post("/profile/2fa/confirm", url.Values{"totp_code": {s.code()}})
+	// Пароль обязателен: иначе чужая открытая сессия настроила бы 2FA и получила терминал.
+	for name, form := range map[string]url.Values{
+		"wrong code":     {"current_password": {ownPassword}, "totp_code": {"000000"}},
+		"no password":    {"totp_code": {s.code()}},
+		"wrong password": {"current_password": {"nope"}, "totp_code": {s.code()}},
+	} {
+		if to, _ := s.post("/profile/2fa/confirm", form); to != "/profile/2fa" || s.db.saw(enable2FA) {
+			t.Fatalf("%s enables 2FA: to %s", name, to)
+		}
+	}
+	_, html := s.post("/profile/2fa/confirm", url.Values{"current_password": {ownPassword}, "totp_code": {s.code()}})
 	codes := regexp.MustCompile(`<code>([0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6})</code>`).FindAllStringSubmatch(html, -1)
 	if len(codes) != recoveryCodeCount || !s.db.saw(enable2FA+", totp_secret=$1, totp_pending_secret='' WHERE id=$2 |"+secret) {
 		t.Fatalf("2FA is not enabled, %d recovery codes", len(codes))
@@ -167,9 +181,27 @@ func TestEnable2FA(t *testing.T) {
 	if html := s.get("/profile/2fa"); !strings.Contains(html, "Защита включена") {
 		t.Error("the user is logged out after enabling 2FA")
 	}
+	// Терминал открылся сам: на сервере ничего не меняли.
+	if !strings.Contains(html, "открыть консоль") || !strings.Contains(s.get("/admin/console"), "terminalForm") {
+		t.Error("the terminal is not available right after setting up 2FA")
+	}
 	s.client.Jar = other
 	if html := s.get("/profile/2fa"); strings.Contains(html, "Защита включена") {
 		t.Error("another browser stays logged in without the code")
+	}
+}
+
+// Пока администратора не подтвердили на сервере, терминал ему не обещаем.
+func TestTerminalIsNotOfferedOnHold(t *testing.T) {
+	s := newLoginStand(t)
+	secret := s.secret
+	s.changeUser(func(row []driver.Value) { row[11], row[12], row[13], row[17] = false, "", secret, true })
+	s.secret = ""
+	s.get("/test-login")
+	s.secret = secret
+	_, html := s.post("/profile/2fa/confirm", url.Values{"current_password": {ownPassword}, "totp_code": {s.code()}})
+	if strings.Count(html, "<code>") != recoveryCodeCount || strings.Contains(html, "открыть консоль") {
+		t.Error("2FA is not enabled or the terminal is offered on hold")
 	}
 }
 
@@ -217,14 +249,62 @@ func TestChanging2FANeedsPasswordAndCode(t *testing.T) {
 	if html := s.get("/profile/2fa"); !strings.Contains(html, "2FA отключена") {
 		t.Error("the user is logged out after turning 2FA off")
 	}
+	s.changeUser(nil)
+	s.get("/test-login")
 	for i := 0; i < security.LimitCount; i++ {
-		s.changeUser(nil)
-		s.get("/test-login")
 		try("disable", "nope", "000000")
 	}
-	s.forgetCodes()
-	if try("disable", ownPassword, s.code()); s.db.saw(disable2FA) {
-		t.Error("the password can be guessed without a limit")
+	// Верный пароль при блокировке не должен отличаться от неверного.
+	for _, password := range []string{"nope", ownPassword} {
+		s.forgetCodes()
+		try("disable", password, s.code())
+		if s.db.saw(disable2FA) || !s.db.saw("2FA settings: "+codesBlocked) {
+			t.Errorf("password %q is still checked after %d wrong ones", password, security.LimitCount)
+		}
+	}
+}
+
+// Со своей учётной записью можно было обнулять счётчик адреса и подбирать пароль администратора.
+func TestOwnLoginDoesNotResetGuesses(t *testing.T) {
+	security.RL.Clear("192.0.2.1")
+	t.Cleanup(func() { security.RL.Clear("192.0.2.1") })
+	s := newStand(t)
+	hash := security.HashPassword(ownPassword)
+	id := int64(1)
+	s.db.row = func(q string) []driver.Value {
+		if strings.Contains(q, "FROM users WHERE username=$1") {
+			return []driver.Value{id, "bob", hash, "viewer", true, time.Now(), nil, nil, false, "", ""}
+		}
+		return pageRow(q)
+	}
+	login := func(user int64, password string) string {
+		id = user
+		form := url.Values{"username": {"bob"}, "password": {password}, "csrf_token": {"tok"}}
+		r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.RemoteAddr = "192.0.2.1"
+		sess, _ := s.h.store.Get(r, "step-ui")
+		sess.Values["csrf_token"] = "tok"
+		w := httptest.NewRecorder()
+		s.h.LoginPost(w, r)
+		return w.Header().Get("Location")
+	}
+	for i := 0; i < security.LimitCount-1; i++ {
+		login(1, "guess")
+		if to := login(2, ownPassword); to != "/" {
+			t.Fatalf("own login leads to %q", to)
+		}
+	}
+	if left := security.RL.Left("192.0.2.1"); left != 1 {
+		t.Errorf("%d attempts left, want 1: own login forgets the guesses", left)
+	}
+	login(1, ownPassword)
+	if left := security.RL.Left("192.0.2.1"); left != security.LimitCount {
+		t.Errorf("%d attempts left: own mistakes are not forgotten", left)
+	}
+	login(1, "guess")
+	if left := security.RL.Left("192.0.2.1"); left != security.LimitCount-1 {
+		t.Errorf("a new mistake is not counted, %d left", left)
 	}
 }
 
@@ -283,8 +363,28 @@ func TestAdminResets2FA(t *testing.T) {
 	if text := reset("2"); !strings.HasPrefix(text, "ok: ") || !s.db.saw(disable2FA) || !s.db.saw("user.reset_2fa") || !s.db.saw("DELETE FROM user_recovery_codes") {
 		t.Errorf("not reset: %q", text)
 	}
+	if !s.db.saw("UPDATE users SET terminal_hold=true WHERE id=$1 |2") {
+		t.Error("whoever reset 2FA can set it up again and get the terminal")
+	}
 	enabled = false
 	if text := reset("2"); s.db.saw(disable2FA) || !strings.Contains(text, "не включена") {
 		t.Errorf("nothing to reset: %q", text)
+	}
+}
+
+func TestPasswordFromEmailDoesNotOpenTerminal(t *testing.T) {
+	s := newStand(t)
+	s.db.row = func(q string) []driver.Value {
+		if strings.Contains(q, "FROM password_reset_tokens") {
+			return []driver.Value{int64(4), int64(1), "h", time.Now().Add(time.Hour), nil, time.Now()}
+		}
+		return pageRow(q)
+	}
+	w, _ := s.submit(s.h.ResetPasswordPost, "/reset-password", url.Values{"token": {"t"}, "new_password": {ownPassword}, "confirm_password": {ownPassword}})
+	if to := w.Header().Get("Location"); to != "/login" {
+		t.Fatalf("password is not reset: to %q", to)
+	}
+	if hash, rest := s.savedHash(passwordReset); !security.VerifyPassword(ownPassword, hash) || rest != "false |1" {
+		t.Errorf("the terminal stays open for the new password: %q", rest)
 	}
 }

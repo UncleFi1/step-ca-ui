@@ -22,6 +22,9 @@ type User struct {
 	MustChangePassword bool
 	// MustEnable2FA — для роли 2FA обязательна, а она выключена: пускаем только к настройке.
 	MustEnable2FA bool
+	// TerminalHold — пароль или 2FA сбросил не сам пользователь: терминал снова откроется
+	// только после подтверждения на сервере.
+	TerminalHold bool
 }
 
 // RoleLevel — старшинство ролей: старшей доступно всё, что и младшей.

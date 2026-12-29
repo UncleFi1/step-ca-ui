@@ -27,7 +27,7 @@ func newPasswordError(u *models.User, newPW, confirm string) string {
 // остаётся, остальные закроются.
 func (h *Handler) setOwnPassword(r *http.Request, u *models.User, newPW string) error {
 	hash := security.HashPassword(newPW)
-	if err := appdb.UpdateUserPassword(h.db, u.ID, hash, false); err != nil {
+	if err := appdb.UpdateUserPassword(h.db, u.ID, hash); err != nil {
 		return err
 	}
 	u.PasswordHash = hash

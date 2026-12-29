@@ -10,10 +10,12 @@
     {{with .Terminal}}
     {{if eq .State "ready"}}
     <div id="terminal" class="terminal-box" data-target="{{.Target.User}}@{{.Target.Host}}">
-      <form id="terminalForm" class="terminal-form" autocomplete="off">
+      <form id="terminalForm" class="terminal-form" method="POST" action="/admin/console/open">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label for="terminalCode">Код 2FA из приложения</label>
         <div class="terminal-form-row">
+          <label for="terminalPassword">Ваш пароль</label>
+          <input id="terminalPassword" name="current_password" type="password" autocomplete="current-password" required>
+          <label for="terminalCode">Код 2FA из приложения</label>
           <input id="terminalCode" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" required>
           <button class="btn primary" type="submit">Открыть терминал</button>
         </div>
@@ -36,18 +38,24 @@
     <script src="/static/vendor/xterm/addon-fit.js"></script>
     <script src="/static/js/terminal.js?v={{$.Update.Current}}"></script>
     {{else if eq .State "no2fa"}}
-    <p>Терминал открывается по коду 2FA, а в вашем профиле она выключена.</p>
+    {{if .Confirm}}
+    <p>Сначала настройте 2FA. После сброса пароля или 2FA терминал нужно ещё и подтвердить на сервере, в папке проекта:</p>
+    <code class="terminal-command">sudo bash ./web-terminal.sh --enable</code>
+    {{else}}
+    <p>Терминал откроется, как только вы настроите 2FA: он запускается по её коду.</p>
+    {{end}}
     <a href="/profile/2fa" class="btn primary">Включить 2FA</a>
-    {{else if eq .State "new2fa"}}
-    <p>Вы заново настроили 2FA. Подтвердите на сервере, что это вы, командой в папке проекта:</p>
+    {{else if eq .State "confirm"}}
+    <p>После сброса пароля или 2FA терминал нужно подтвердить на сервере, в папке проекта:</p>
     <code class="terminal-command">sudo bash ./web-terminal.sh --enable</code>
     {{else if eq .State "denied"}}
     <p>Терминал включён, но вам он не разрешён. Список администраторов задаётся на сервере, в папке проекта:</p>
-    <code class="terminal-command">sudo bash ./web-terminal.sh --enable --login {{$.Session.Username}}</code>
+    <code class="terminal-command">sudo bash ./web-terminal.sh --enable --login {{.Login}}</code>
+    <p class="muted">Команда заменяет весь список. Если терминалом уже кто-то пользуется, добавьте их логины через запятую.</p>
     {{else}}
     <p>{{if eq .State "broken"}}Терминал настроен не до конца.{{else}}Терминал выключен.{{end}} Включить его можно только на самом сервере, в папке проекта:</p>
     <code class="terminal-command">sudo bash ./web-terminal.sh --enable</code>
-    {{if not $.TOTPEnabled}}<p>Сначала <a href="/profile/2fa">включите 2FA</a> в своём профиле: терминал открывается по её коду.</p>{{end}}
+    {{if not $.TOTPEnabled}}<p>Понадобится и 2FA: <a href="/profile/2fa">настроить её в профиле</a>.</p>{{end}}
     {{end}}
     {{end}}
   </div>

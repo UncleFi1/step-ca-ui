@@ -10,6 +10,7 @@
 #
 # --version v1.2.3        — version to update to, without asking
 # --auto-update on|off    — nightly updates, see auto-update.sh
+# --web-terminal on|off   — server terminal in the admin panel, see web-terminal.sh
 #
 # Output is quiet by default. Full logs go to /var/log/step-ca-ui-install.log
 # or /tmp/step-ca-ui-install-<ts>.log if /var/log is not writable.
@@ -22,23 +23,27 @@ MODE=""
 ASSUME_YES=0
 TARGET_VERSION=""
 AUTO_UPDATE=""
+WEB_TERMINAL=""
 RESUME=0 # код уже новый, продолжаем обновление его установщиком
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --lang|--mode|--version|--auto-update|--web-terminal) [[ $# -gt 1 ]] || { echo "Value is missing: $1" >&2; exit 2; } ;;&
     --verbose|-v) VERBOSE=1; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
-    --lang) LANG_CHOICE="${2:-}"; shift 2 ;;
+    --lang) LANG_CHOICE="$2"; shift 2 ;;
     --lang=*) LANG_CHOICE="${1#*=}"; shift ;;
-    --mode) MODE="${2:-}"; shift 2 ;;
+    --mode) MODE="$2"; shift 2 ;;
     --mode=*) MODE="${1#*=}"; shift ;;
     --install) MODE="install"; shift ;;
     --update) MODE="update"; shift ;;
     --backup) MODE="backup"; shift ;;
-    --version) TARGET_VERSION="${2:-}"; shift 2 ;;
+    --version) TARGET_VERSION="$2"; shift 2 ;;
     --version=*) TARGET_VERSION="${1#*=}"; shift ;;
-    --auto-update) AUTO_UPDATE="${2:-}"; shift 2 ;;
+    --auto-update) AUTO_UPDATE="$2"; shift 2 ;;
     --auto-update=*) AUTO_UPDATE="${1#*=}"; shift ;;
+    --web-terminal) WEB_TERMINAL="$2"; shift 2 ;;
+    --web-terminal=*) WEB_TERMINAL="${1#*=}"; shift ;;
     --resume) RESUME=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -47,6 +52,10 @@ done
 case "$AUTO_UPDATE" in
   ""|on|off) ;;
   *) echo "--auto-update: on or off" >&2; exit 2 ;;
+esac
+case "$WEB_TERMINAL" in
+  ""|on|off) ;;
+  *) echo "--web-terminal: on or off" >&2; exit 2 ;;
 esac
 
 if [[ -t 1 ]]; then
@@ -204,6 +213,14 @@ t() {
     en:auto_update) echo "Update automatically every night (with a backup and a rollback on failure)" ;;
     ru:auto_update_failed) echo "Не удалось настроить автообновление. Повторите: sudo bash ./auto-update.sh --enable" ;;
     en:auto_update_failed) echo "Cannot set up automatic updates. Try again: sudo bash ./auto-update.sh --enable" ;;
+    ru:web_terminal) echo "Открывать в админ-панели терминал этого сервера после настройки 2FA (тогда взлом интерфейса даст доступ и к серверу)" ;;
+    en:web_terminal) echo "Open a terminal of this server in the admin panel after 2FA is set up (then whoever breaks into the UI gets the server too)" ;;
+    ru:web_terminal_kept) echo "Терминал уже был включён, список администраторов прежний. Посмотреть: sudo bash ./web-terminal.sh --status" ;;
+    en:web_terminal_kept) echo "The terminal was already on, the list of administrators is the same. To see it: sudo bash ./web-terminal.sh --status" ;;
+    ru:web_terminal_ignored) echo "В этой версии нет параметра --web-terminal, терминал остался как был" ;;
+    en:web_terminal_ignored) echo "This version has no --web-terminal option, the terminal stays as it was" ;;
+    ru:web_terminal_not_off) echo "Терминал выключен не полностью, причина указана выше" ;;
+    en:web_terminal_not_off) echo "The terminal is not completely off, see the reason above" ;;
     ru:web_terminal_failed) echo "Терминал в админ-панели не работает. Повторите: sudo bash ./web-terminal.sh --enable" ;;
     en:web_terminal_failed) echo "The terminal in the admin panel does not work. Try again: sudo bash ./web-terminal.sh --enable" ;;
     ru:update_done) echo "Обновление завершено" ;;
@@ -713,12 +730,18 @@ EOF
   } >>"$LOG_FILE" 2>&1
   say_ok
 
+  # Прежний список администраторов к новой базе не относится: номера в ней достанутся другим.
+  if web_terminal_on; then disable_web_terminal; fi
+
   build_images
   choose_privileges
   start_containers
 
   wait_all_services "$url" || healthy=false
-  if $healthy; then setup_auto_update; fi
+  if $healthy; then
+    setup_auto_update
+    setup_web_terminal
+  fi
   final_report "$url" "install" "$healthy" "$admin_password"
 }
 
@@ -886,45 +909,81 @@ continue_with_new_installer() {
   if [[ "$ASSUME_YES" == "1" ]]; then args+=(--yes); fi
   if [[ "$VERBOSE" == "1" ]]; then args+=(--verbose); fi
   if [[ -n "$AUTO_UPDATE" ]]; then args+=(--auto-update "$AUTO_UPDATE"); fi
+  if [[ -n "$WEB_TERMINAL" ]]; then
+    if grep -q -- '--web-terminal)' install.sh; then args+=(--web-terminal "$WEB_TERMINAL"); else say_warn "$(t web_terminal_ignored)"; fi
+  fi
   _log "Continue with the installer of the new version"
   INSTALL_LOG="$LOG_FILE" exec "$BASH" ./install.sh "${args[@]}"
 }
+
+as_root() { if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
+
+# Сборка идёт минутами. Нажатый за это время Enter ответил бы «да» на вопрос, которого ещё
+# не было на экране.
+drop_typed() { while read -r -t 0.1 _; do :; done; }
 
 # Предлагаем один раз: ответ хранится в update-state/auto. Включённое настраиваем
 # заново, чтобы расписание тоже обновлялось.
 setup_auto_update() {
   [[ -f auto-update.sh ]] || return 0
-  local saved root="" choice="$AUTO_UPDATE"
+  local saved choice="$AUTO_UPDATE"
   saved="$(cat update-state/auto 2>/dev/null || true)"
   if [[ -z "$choice" ]]; then
     if [[ "$saved" == "on" ]]; then
       choice=on
     elif [[ -n "$saved" || "$ASSUME_YES" == "1" || ! -t 0 || ! -d .git ]] || ! command -v systemctl >/dev/null 2>&1; then
       return 0
-    elif confirm "$(t auto_update)" "Y"; then
-      choice=on
     else
-      choice=off
+      drop_typed
+      if confirm "$(t auto_update)" "Y"; then choice=on; else choice=off; fi
     fi
   fi
-  [[ $EUID -eq 0 ]] || root=sudo
   if [[ "$choice" == "on" ]]; then
-    run $root bash ./auto-update.sh --enable --lang "$LANG_CHOICE" || say_warn "$(t auto_update_failed)"
+    run as_root bash ./auto-update.sh --enable --lang "$LANG_CHOICE" || say_warn "$(t auto_update_failed)"
   else
-    run $root bash ./auto-update.sh --disable --lang "$LANG_CHOICE" || true
+    run as_root bash ./auto-update.sh --disable --lang "$LANG_CHOICE" || true
   fi
 }
 
-# Сеть контейнеров могла смениться, а ключ терминала принимается только из неё.
+# Ответ скрипта показываем на экране: в нём сказано, кому открыт терминал и что делать дальше.
+web_terminal() {
+  local out line rc=0
+  out="$(as_root bash ./web-terminal.sh "$@" --lang "$LANG_CHOICE" 2>&1)" || rc=$?
+  while IFS= read -r line; do if [[ -n "$line" ]]; then say_info "$line"; fi; done <<<"$out"
+  return "$rc"
+}
+
+web_terminal_on() { [[ -f web-terminal.sh && -d web-terminal ]] && as_root test -f web-terminal/config; }
+
+disable_web_terminal() {
+  [[ -f web-terminal.sh ]] || return 0
+  web_terminal --disable || say_warn "$(t web_terminal_not_off)"
+}
+
+# Терминал даёт вход на сервер, поэтому сам не включается: либо владелец согласился при
+# установке, либо указал --web-terminal on. Обновление об этом не спрашивает.
+setup_web_terminal() {
+  [[ -f web-terminal.sh ]] || return 0
+  if [[ "$WEB_TERMINAL" == "off" ]]; then disable_web_terminal; return 0; fi
+  if [[ -z "$WEB_TERMINAL" ]]; then
+    [[ "$ASSUME_YES" != "1" && -t 0 ]] || return 0
+    drop_typed
+    confirm "$(t web_terminal)" "Y" || return 0
+  fi
+  web_terminal --enable || say_warn "$(t web_terminal_failed)"
+}
+
+# Сеть контейнеров могла смениться, а ключ терминала принимается только из неё. Кому терминал
+# разрешён, обновление не меняет и никого не подтверждает даже с --web-terminal on.
 refresh_web_terminal() {
-  local root=""
-  [[ $EUID -eq 0 ]] || root=sudo
-  [[ -f web-terminal.sh && -d web-terminal ]] && $root test -f web-terminal/config || return 0
-  run $root bash ./web-terminal.sh --refresh --lang "$LANG_CHOICE" || say_warn "$(t web_terminal_failed)"
+  if [[ -n "$WEB_TERMINAL" ]]; then say_info "$(t web_terminal_kept)"; fi
+  run as_root bash ./web-terminal.sh --refresh --lang "$LANG_CHOICE" || say_warn "$(t web_terminal_failed)"
 }
 
 update_mode() {
   [[ -f .env ]] || die "$(t update_requires_env)"
+  # Выключаем сразу: закрыть доступ нужно и тогда, когда обновление не удастся.
+  if [[ "$WEB_TERMINAL" == "off" ]]; then disable_web_terminal; WEB_TERMINAL=""; fi
   if [[ "$RESUME" != "1" ]]; then
     local head
     backup_update update
@@ -947,7 +1006,7 @@ update_mode() {
   wait_all_services "$url" || healthy=false
   if $healthy; then
     setup_auto_update
-    refresh_web_terminal
+    if web_terminal_on; then refresh_web_terminal; elif [[ -n "$WEB_TERMINAL" ]]; then setup_web_terminal; fi
     # Всё работает: откатывать прерванное автообновление больше не нужно.
     if [[ -f update-state/pending ]]; then
       if [[ $EUID -eq 0 ]]; then rm -f update-state/pending; else sudo rm -f update-state/pending; fi

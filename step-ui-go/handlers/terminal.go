@@ -29,10 +29,13 @@ import (
 
 // Терминал сервера: браузер → WebSocket → step-ui → SSH на сам сервер.
 //
-// Включает его только владелец сервера скриптом web-terminal.sh: он создаёт ключ и
+// Разрешает его только владелец сервера скриптом web-terminal.sh: он создаёт ключ и
 // записывает, куда подключаться, какой ключ у сервера и кому из администраторов можно.
-// Из браузера ничего из этого не изменить, поэтому украденной сессии администратора
-// для входа на сервер мало: нужен ещё код 2FA того, кого назвали на сервере.
+// Из браузера этого не изменить. Названному администратору терминал открывается, как
+// только он настроит 2FA. Украденной сессии для этого мало: и настройка 2FA, и каждый вход
+// требуют пароль, а если пароль или 2FA сбросил кто-то другой, терминал ждёт подтверждения
+// на сервере (TerminalHold). Одного кода не хватило бы: секреты 2FA лежат в бэкапе, а его
+// администратор скачивает из браузера.
 
 // terminalDir — папка web-terminal из проекта, подключена только на чтение.
 var terminalDir = "/opt/step-ui/web-terminal"
@@ -56,7 +59,7 @@ type terminalTarget struct {
 	User    string
 	Project string // папка проекта на сервере
 	addr    string
-	users   map[int]string // кому можно → отпечаток секрета 2FA
+	users   map[int]string // кому можно → отметка из config, см. accountMark
 	hostKey ssh.PublicKey
 	key     ssh.Signer
 }
@@ -90,11 +93,27 @@ func loadTerminalTarget() (*terminalTarget, error) {
 	return t, nil
 }
 
-// totpMark — отпечаток секрета 2FA, такой же считает web-terminal.sh. Без него хватило бы
-// сессии любого администратора: сбросить через неё чужие пароль и 2FA и войти в терминал.
+// accountMark — отметка, что номер в config относится именно к этой учётной записи. Одного
+// номера мало: после переустановки или восстановления старой базы он достанется другому.
+func accountMark(user *models.User) string {
+	var created int64
+	if user.CreatedAt != nil {
+		created = user.CreatedAt.Unix()
+	}
+	return "@" + strconv.FormatInt(created, 10)
+}
+
+// totpMark — отпечаток секрета 2FA. Его записывала версия 1.9.0: доступ был только с той 2FA,
+// с которой терминал включили. Такая запись действует, пока на сервере не повторят --enable.
 func totpMark(secret string) string {
 	sum := sha256.Sum256([]byte(secret))
 	return hex.EncodeToString(sum[:8])
+}
+
+// unconfirmed — после смены пароля или 2FA администратора нужно подтвердить на сервере.
+func (t *terminalTarget) unconfirmed(user *models.User) bool {
+	mark := t.users[user.ID]
+	return user.TerminalHold || !strings.HasPrefix(mark, "@") && mark != totpMark(user.TOTPSecret)
 }
 
 func (t *terminalTarget) dial() (*ssh.Client, error) {
@@ -254,12 +273,12 @@ func terminalProblem(user *models.User, target *terminalTarget) string {
 	}
 	mark, allowed := target.users[user.ID]
 	switch {
-	case !allowed:
+	case !allowed, strings.HasPrefix(mark, "@") && mark != accountMark(user):
 		return "denied"
 	case !user.TOTPEnabled:
 		return "no2fa"
-	case mark != totpMark(user.TOTPSecret):
-		return "new2fa"
+	case target.unconfirmed(user):
+		return "confirm"
 	}
 	return ""
 }
@@ -270,7 +289,7 @@ func (h *Handler) auditTerminal(r *http.Request, user *models.User, ok bool, tex
 	}
 }
 
-// AdminConsoleOpen принимает код 2FA и отвечает пропуском, с которым браузер откроет WebSocket.
+// AdminConsoleOpen принимает пароль и код 2FA и отвечает пропуском, с которым браузер откроет WebSocket.
 func (h *Handler) AdminConsoleOpen(w http.ResponseWriter, r *http.Request) {
 	reply := func(status int, key, text string) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -278,7 +297,9 @@ func (h *Handler) AdminConsoleOpen(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(map[string]string{key: text})
 	}
-	if !h.csrfOK(r) {
+	// Страница версии 1.9.0 пароль не спрашивала. Её запросы не считаем неверным паролем:
+	// несколько таких закрыли бы вход на 15 минут.
+	if !h.csrfOK(r) || !r.PostForm.Has("current_password") {
 		reply(http.StatusForbidden, "error", "Страница устарела, обновите её.")
 		return
 	}
@@ -296,13 +317,17 @@ func (h *Handler) AdminConsoleOpen(w http.ResponseWriter, r *http.Request) {
 	if problem := terminalProblem(user, target); problem != "" {
 		h.auditTerminal(r, user, false, "denied not allowed: "+problem)
 		text := "Вам терминал не разрешён."
-		if problem == "new2fa" {
-			text = "2FA настроена заново, подтвердите её на сервере. Обновите страницу, на ней есть команда."
+		if problem == "confirm" {
+			text = "Терминал нужно подтвердить на сервере. Обновите страницу, на ней есть команда."
 		}
 		reply(http.StatusForbidden, "error", text)
 		return
 	}
-	if problem := h.checkCode(user.ID, user.TOTPSecret, r.FormValue("totp_code")); problem != "" {
+	problem := h.checkOwnPassword(r, user)
+	if problem == "" {
+		problem = h.checkCode(user.ID, user.TOTPSecret, r.FormValue("totp_code"))
+	}
+	if problem != "" {
 		h.auditTerminal(r, user, false, "denied "+problem)
 		reply(http.StatusForbidden, "error", problem+".")
 		return
@@ -477,7 +502,7 @@ func (h *Handler) terminalAllowed(was *models.User) bool {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return true // база недоступна: терминал, возможно, для того и открыт, чтобы её поднять
 	}
-	return terminalProblem(now, target) == "" && now.PasswordHash == was.PasswordHash
+	return terminalProblem(now, target) == "" && now.PasswordHash == was.PasswordHash && now.TOTPSecret == was.TOTPSecret
 }
 
 // ─── Страница ─────────────────────────────────────────────────────────────────
@@ -485,9 +510,11 @@ func (h *Handler) terminalAllowed(was *models.User) bool {
 type terminalHint struct{ Label, Command string }
 
 type terminalPage struct {
-	State  string // off, broken, denied, no2fa, new2fa, ready
-	Target *terminalTarget
-	Hints  []terminalHint
+	State   string // off, broken, denied, no2fa, confirm, ready
+	Confirm bool   // no2fa: после настройки 2FA понадобится ещё и подтверждение на сервере
+	Login   string // denied: логин для команды
+	Target  *terminalTarget
+	Hints   []terminalHint
 }
 
 func (h *Handler) terminalPage(user *models.User) terminalPage {
@@ -499,10 +526,24 @@ func (h *Handler) terminalPage(user *models.User) terminalPage {
 		log.Printf("terminal: %v", err)
 		return terminalPage{State: "broken"}
 	}
+	if user == nil {
+		return terminalPage{State: "denied"}
+	}
 	if problem := terminalProblem(user, target); problem != "" {
-		return terminalPage{State: problem}
+		return terminalPage{State: problem, Confirm: target.unconfirmed(user), Login: shellQuote(user.Username)}
 	}
 	return terminalPage{State: "ready", Target: target, Hints: target.hints()}
+}
+
+// shellQuote готовит строку к вставке в команду. Простые имена оставляет как есть.
+func shellQuote(s string) string {
+	plain := func(c rune) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("._@-", c)
+	}
+	if s != "" && strings.TrimFunc(s, plain) == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (t *terminalTarget) hints() []terminalHint {
@@ -511,7 +552,7 @@ func (t *terminalTarget) hints() []terminalHint {
 		sudo = "sudo "
 	}
 	script := func(name, args string) string {
-		return sudo + "bash '" + strings.ReplaceAll(t.Project, "'", `'\''`) + "/" + name + "' " + args
+		return sudo + "bash " + shellQuote(t.Project+"/"+name) + " " + args
 	}
 	return []terminalHint{
 		{"Контейнеры", sudo + "docker ps"},

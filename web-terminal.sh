@@ -2,17 +2,19 @@
 # ──────────────────────────────────────────────────────────────────────────────
 # Step-CA UI — терминал сервера в админ-панели / server terminal in the admin panel
 #
-#   sudo bash ./web-terminal.sh --enable [--login admin] [--user root]
+#   sudo bash ./web-terminal.sh --enable [--login admin,ivan] [--user root]
 #   sudo bash ./web-terminal.sh --disable
 #   sudo bash ./web-terminal.sh --status
 #
 #   --login  логины администраторов интерфейса через запятую, кому можно открыть терминал.
-#            У каждого должна быть включена 2FA. Если администратор один, можно не указывать.
+#            Этот список заменяет прежний. Если администратор один, можно не указывать.
 #   --user   пользователь сервера, под которым откроется терминал. По умолчанию тот, кто
 #            запустил sudo, или root.
 #
-# После повторной настройки 2FA запустите --enable ещё раз: доступ привязан к ней. Обновление
-# вызывает --refresh, он сохраняет прежний выбор и никому нового доступа не даёт.
+# Терминал откроется названному администратору, как только он настроит 2FA в профиле. Если
+# его пароль или 2FA сбросил кто-то другой, запустите --enable ещё раз и этим подтвердите его.
+# Когда в списке несколько администраторов, для подтверждения их нужно назвать в --login.
+# Обновление вызывает --refresh, он сохраняет прежний выбор и никому нового доступа не даёт.
 #
 # Скрипт создаёт отдельный ключ SSH и разрешает вход с ним только из сети контейнеров.
 # Интерфейс читает папку web-terminal и ничего в ней изменить не может: ни включить
@@ -57,32 +59,147 @@ set_key() {
   '
 }
 
-# Кому можно, по логинам: номер, который нельзя занять заново, и отпечаток секрета 2FA.
-ui_users() {
-  local logins="$1" login row ids=""
-  if [[ -z "$logins" ]]; then
-    logins="$(sql <<<"SELECT username FROM users WHERE role='admin' AND is_active" | paste -sd, -)"
-    [[ -n "$logins" ]] || die "база не ответила или в ней нет администраторов" "the database did not answer or has no administrators"
-    [[ "$logins" != *,* ]] || die "администраторов несколько ($logins), укажите, кому можно: --login логин" "there are several administrators ($logins), tell who is allowed: --login name"
-  fi
-  while IFS= read -r login; do
-    [[ -n "$login" ]] || continue
-    row="$(sql -v login="$login" <<<"SELECT id || ':' || left(encode(sha256(totp_secret::bytea), 'hex'), 16), totp_enabled FROM users WHERE username = :'login' AND role='admin' AND is_active")"
-    [[ -n "$row" ]] || die "нет активного администратора «$login»" "there is no active administrator \"$login\""
-    [[ "$row" == *'|t' ]] || die "у «$login» выключена 2FA. Включите её в профиле и повторите" "\"$login\" has no 2FA. Turn it on in the profile and try again"
-    ids+="${ids:+,}${row%|*}"
-  done < <(tr ',' '\n' <<<"$logins")
-  [[ -n "$ids" ]] || die "не указан ни один логин" "no logins are given"
-  echo "$ids"
-}
-
-saved_logins() {
-  local ids
-  ids="$(saved ui_users | sed 's/:[^,]*//g' | tr -cd '0-9,')"
-  if [[ -n "$ids" ]]; then sql <<<"SELECT username FROM users WHERE id IN ($ids) ORDER BY id"; fi
-}
+# ─── Кому можно ───────────────────────────────────────────────────────────────
 
 sql() { docker exec -i postgres psql -X -At -v ON_ERROR_STOP=1 -U stepui -d stepui "$@"; }
+
+# В config попадает «номер:@время создания учётной записи». Логин можно сменить, а номер после
+# переустановки или восстановления старой базы может достаться другому человеку. Версия 1.9.0
+# писала «номер:отпечаток 2FA», такая запись действует, пока не повторят --enable.
+CREATED="'@' || floor(extract(epoch FROM COALESCE(created_at, 'epoch')))::bigint"
+
+# Пароль учётной записи знает не только её хозяин: выданный он ещё не сменил, а временных
+# пользователей прежние версии и не просили его менять.
+ISSUED="(must_change_password OR COALESCE(is_temporary, false) AND NOT COALESCE(totp_enabled, false))"
+
+# Для каждой записи из config: «состояние|запись|логин».
+#   ok      терминал доступен              no2fa   откроется после настройки 2FA
+#   issued  ещё не сменил выданный пароль  wait    ждёт подтверждения на сервере
+#   gone    такой записи нет, она заблокирована или больше не администратор
+saved_users() {
+  local records
+  records="$(saved ui_users | tr -cd '0-9a-f:@,')"
+  sql <<SQL
+SELECT CASE
+    WHEN u.id IS NULL OR u.role IS DISTINCT FROM 'admin' OR u.is_active IS NOT TRUE THEN 'gone'
+    WHEN u.terminal_hold AND $ISSUED THEN 'issued'
+    WHEN u.terminal_hold OR s.mark NOT LIKE '@%' AND s.mark <> left(encode(sha256(COALESCE(u.totp_secret, '')::bytea), 'hex'), 16) THEN 'wait'
+    WHEN u.totp_enabled IS NOT TRUE THEN 'no2fa'
+    ELSE 'ok'
+  END, s.num || ':' || COALESCE(u.created, ''), COALESCE(u.username, '#' || s.num)
+FROM (SELECT split_part(r, ':', 1)::int AS num, split_part(r, ':', 2) AS mark FROM unnest(string_to_array('$records', ',')) r) s
+LEFT JOIN (SELECT *, $CREATED AS created FROM users) u ON u.id = s.num AND (s.mark NOT LIKE '@%' OR s.mark = u.created)
+ORDER BY s.num
+SQL
+}
+
+# Есть ли в строках saved_users состояние, которое подходит под шаблон $1. Логин пользователь
+# выбирает сам, поэтому по его тексту ничего не решаем, а строки разбираем целиком.
+has_state() { [[ $'\n'"$USERS" == *$'\n'$1'|'* ]]; }
+
+# Логины через запятую из строк saved_users, состояние которых подходит под шаблон $1.
+users_in() {
+  local line out=""
+  while IFS= read -r line; do
+    if [[ "${line%%|*}" == $1 ]]; then out+="${out:+,}${line#*|*|}"; fi
+  done <<<"$USERS"
+  printf '%s\n' "$out"
+}
+
+# Когда в списке несколько человек, подтверждают поимённо. Логины в готовой команде в кавычках.
+login_args() {
+  local logins q="'" quoted="'\\''"
+  if [[ "$USERS" == *$'\n'* ]]; then
+    logins="$(users_in '!(gone)')"
+    printf " --login '%s'" "${logins//$q/$quoted}"
+  fi
+}
+
+show_users() {
+  local line state login args comma=""
+  say "Администраторы в списке:" "Administrators on the list:"
+  while IFS= read -r line; do
+    state="${line%%|*}" login="${line#*|*|}"
+    case "$state" in
+      ok) echo "  $login" ;;
+      no2fa) say "  $login: откроется после настройки 2FA в профиле" "  $login: opens after 2FA is set up in the profile" ;;
+      issued) say "  $login: закрыт, пока действует выданный пароль, а у временного пользователя ещё и пока нет 2FA. Потом нужно подтверждение" \
+        "  $login: closed while the issued password is in use, for a temporary user also until 2FA is set up. Then needs a confirmation" ;;
+      wait) say "  $login: закрыт до подтверждения, пароль или 2FA стали другими" "  $login: closed until confirmed, the password or 2FA is different now" ;;
+      gone) say "  $login: закрыт, учётная запись удалена, заблокирована или уже не администратор" "  $login: closed, the account is deleted, blocked or not an administrator any more" ;;
+    esac
+    if [[ "$state" != gone && "$login" == *,* ]]; then comma="$login"; fi
+  done <<<"$USERS"
+  has_state '@(issued|wait|gone)' && has_state '@(ok|no2fa|issued|wait)' || return 0
+  if [[ -n "$comma" && "$USERS" == *$'\n'* ]]; then
+    say "В логине «$comma» есть запятая, а в --login она разделяет логины. Сначала смените этот логин в профиле" \
+      "The login \"$comma\" has a comma, and in --login commas separate logins. Change this login in the profile first"
+  else
+    args="$(login_args)"
+    say "Убедитесь, что учётными записями владеют те же люди, и подтвердите список: sudo bash ./web-terminal.sh --enable$args" \
+      "Make sure the accounts still belong to the same people and confirm the list: sudo bash ./web-terminal.sh --enable$args"
+  fi
+}
+
+# Составляет IDS, новый список для config. NAMED=1, если этот запуск подтверждает всех в списке.
+choose_users() {
+  local line login record old=""
+  local no_db_ru="база не ответила" no_db_en="the database did not answer"
+  IDS="" NAMED=1
+  [[ -z "$(saved ui_users)" ]] || old="$(saved_users)" || die "$no_db_ru" "$no_db_en"
+  if [[ -n "$LOGINS" ]]; then
+    while IFS= read -r login; do
+      [[ -n "$login" ]] || continue
+      record="$(sql -v login="$login" <<<"SELECT id || ':' || $CREATED FROM users WHERE username = :'login' AND role='admin' AND is_active")" || die "$no_db_ru" "$no_db_en"
+      [[ -n "$record" ]] || die "нет активного администратора «$login»" "there is no active administrator \"$login\""
+      [[ ",$IDS," == *",$record,"* ]] || IDS+="${IDS:+,}$record"
+    done < <(tr ',' '\n' <<<"$LOGINS")
+    [[ -n "$IDS" ]] || die "не указан ни один логин" "no logins are given"
+  elif [[ -n "$old" ]]; then
+    USERS="$old"
+    has_state '@(ok|no2fa|issued|wait)' || die "никто из списка больше не администратор, укажите, кому можно: --login логин" "nobody on the list is an administrator any more, tell who is allowed: --login name"
+    # Из нескольких подтверждаем только тех, кого назвали. Иначе вместе с собой владелец
+    # подтвердил бы и учётную запись, которую у её хозяина отобрали. Сами никого и не убираем:
+    # последнего оставшегося следующий запуск подтвердил бы без имени.
+    if [[ "$USERS" == *$'\n'* ]]; then
+      NAMED=0
+      if has_state '@(wait|gone)'; then
+        show_users
+        die "назовите в --login всех, кому терминал нужен. Ничего не изменилось" "name everyone who needs the terminal in --login. Nothing has changed"
+      fi
+    fi
+    IDS="$(cut -d'|' -f2 <<<"$USERS" | paste -sd, -)"
+  else
+    USERS="$(sql <<<"SELECT 'ok', id || ':' || $CREATED, username FROM users WHERE role='admin' AND is_active ORDER BY id")" || die "$no_db_ru" "$no_db_en"
+    [[ -n "$USERS" ]] || die "в базе нет администраторов" "the database has no administrators"
+    [[ "$USERS" != *$'\n'* ]] || die "администраторов несколько ($(users_in ok)), укажите, кому можно: --login логин" "there are several administrators ($(users_in ok)), tell who is allowed: --login name"
+    IDS="$(cut -d'|' -f2 <<<"$USERS")"
+  fi
+  while IFS= read -r line; do
+    record="${line#*|}" record="${record%%|*}"
+    if [[ -n "$line" && ",$IDS," != *",$record,"* ]]; then REMOVED+="${REMOVED:+, }${line#*|*|}"; fi
+  done <<<"$old"
+
+  # Пароль единственного администратора создал установщик, его знает только владелец сервера.
+  # Остальным пароль выдал другой администратор: пока они его не сменят, терминал закрыт.
+  sql -q <<<"UPDATE users SET terminal_hold = true WHERE id IN ($(numbers)) AND NOT terminal_hold AND $ISSUED
+    AND (SELECT count(*) FROM users WHERE role='admin' AND is_active) > 1" || die "$no_db_ru" "$no_db_en"
+}
+
+numbers() { sed 's/:[^,]*//g' <<<"$IDS"; }
+
+# Говорим об этом, когда новый список уже записан.
+say_removed() { [[ -z "$REMOVED" ]] || say "Убраны из списка: $REMOVED" "Removed from the list: $REMOVED"; }
+
+# Назвать администратора на сервере — значит подтвердить его после сброса пароля или 2FA.
+confirm_users() {
+  local names
+  names="$(sql -q <<<"UPDATE users SET terminal_hold = false WHERE id IN ($(numbers)) AND terminal_hold AND NOT $ISSUED RETURNING username" | paste -sd, -)" \
+    || die "не удалось подтвердить администраторов в базе, повторите команду" "cannot confirm the administrators in the database, run the command again"
+  [[ -z "$names" ]] || say "Подтверждены после сброса пароля или 2FA: $names" "Confirmed after a password or 2FA reset: $names"
+}
+
+# ─── Сервер ───────────────────────────────────────────────────────────────────
 
 ensure_tmux() {
   command -v tmux >/dev/null 2>&1 && return 0
@@ -111,14 +228,16 @@ write_config() { # адрес
 }
 
 enable_terminal() {
-  local file port network gateway subnets address answer="" was=0 before
+  local file port network gateway subnets address answer="" was=0 before column
+  local old_ru="контейнер step-ui старой версии, сначала обновитесь: sudo ./install.sh --mode update"
+  local old_en="the step-ui container is old, update first: sudo ./install.sh --mode update"
   [[ -f "$DIR/config" ]] && was=1
   before="$(saved address)"
 
   [[ "$(docker inspect -f '{{.State.Running}}' step-ui 2>/dev/null || true)" == true ]] \
     || die "контейнер step-ui не запущен" "the step-ui container is not running"
   docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' step-ui | grep -qx /opt/step-ui/web-terminal \
-    || die "контейнер step-ui старой версии, сначала обновитесь: sudo ./install.sh --mode update" "the step-ui container is old, update first: sudo ./install.sh --mode update"
+    || die "$old_ru" "$old_en"
 
   SERVER_USER="${SERVER_USER:-$(saved user)}"
   SERVER_USER="${SERVER_USER:-${SUDO_USER:-root}}"
@@ -126,8 +245,10 @@ enable_terminal() {
   if [[ "$REFRESH" == 1 ]]; then
     IDS="$(saved ui_users)"
   else
-    [[ -n "$LOGINS" ]] || LOGINS="$(saved_logins | paste -sd, -)"
-    IDS="$(ui_users "$LOGINS")"
+    column="$(sql <<<"SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name='terminal_hold'")" \
+      || die "база не ответила" "the database did not answer"
+    [[ "$column" == 1 ]] || die "$old_ru" "$old_en"
+    choose_users
   fi
 
   HOST_KEY=""
@@ -155,23 +276,32 @@ enable_terminal() {
     write_config "$address:${port:-22}"
     if answer="$(check)"; then
       say "Терминал включён: Админ-панель → Консоль сервера, вход под $SERVER_USER" "The terminal is on: Admin panel → Server console, as $SERVER_USER"
+      if [[ "$REFRESH" != 1 ]]; then
+        say_removed
+        if [[ "$NAMED" == 1 ]]; then confirm_users; fi
+        print_users
+      fi
       return 0
     fi
   done
-  if [[ "$was" == 1 ]]; then write_config "$before"; else remove_all; fi
+  if [[ "$was" == 1 ]]; then write_config "$before"; say_removed; else remove_all; fi
   echo "$answer" >&2
   die "step-ui не смог войти на сервер по SSH. Проверьте файрвол и настройки sshd (PermitRootLogin, AllowUsers)" \
     "step-ui could not log in to the server over SSH. Check the firewall and sshd settings (PermitRootLogin, AllowUsers)"
 }
 
+# Сначала config и сам ключ: даже если строку в authorized_keys убрать не выйдет, войти уже нечем.
 remove_all() {
   local user="${SERVER_USER:-$(saved user)}"
-  rm -f "$DIR/config"
+  rm -f "$DIR/config" "$DIR/id_ed25519" "$DIR/id_ed25519.pub"
   if [[ -n "$user" ]] && id "$user" >/dev/null 2>&1; then
-    set_key "$user" "" || die "не удалось убрать ключ из authorized_keys пользователя $user, удалите строку $KEY_MARK вручную" \
-      "cannot remove the key from authorized_keys of $user, delete the $KEY_MARK line yourself"
+    set_key "$user" "" || die "не удалось убрать строку $KEY_MARK из authorized_keys пользователя $user. Повторите: sudo bash ./web-terminal.sh --disable --user $user" \
+      "cannot remove the $KEY_MARK line from authorized_keys of $user. Run again: sudo bash ./web-terminal.sh --disable --user $user"
   fi
-  rm -f "$DIR/id_ed25519" "$DIR/id_ed25519.pub"
+}
+
+print_users() {
+  if USERS="$(saved_users)"; then show_users; else say "Не удалось прочитать список администраторов из базы" "Cannot read the list of administrators from the database"; fi
 }
 
 show_status() {
@@ -181,8 +311,7 @@ show_status() {
     return 0
   fi
   say "Терминал включён, вход под $(saved user)" "The terminal is on, as $(saved user)"
-  say "Кому можно:" "Who is allowed:"
-  saved_logins | sed 's/^/  /' || true
+  print_users
   if answer="$(check)"; then
     say "Вход на сервер работает" "Logging in to the server works"
   else
@@ -193,20 +322,21 @@ show_status() {
 
 main() {
   local action=""
-  LOGINS="" SERVER_USER="" IDS="" REFRESH=0 SSH_DIR="${SSH_DIR:-/etc/ssh}"
+  LOGINS="" SERVER_USER="" IDS="" USERS="" REMOVED="" NAMED=0 REFRESH=0 SSH_DIR="${SSH_DIR:-/etc/ssh}"
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --login|--user|--lang) [[ $# -gt 1 ]] || { echo "Value is missing: $1" >&2; exit 2; } ;;&
       --enable|--disable|--status|--refresh) action="${1#--}"; shift ;;
-      --login) LOGINS="${2:-}"; shift 2 ;;
-      --user) SERVER_USER="${2:-}"; shift 2 ;;
-      --lang) SCRIPT_LANG="${2:-ru}"; shift 2 ;;
+      --login) LOGINS="$2"; shift 2 ;;
+      --user) SERVER_USER="$2"; shift 2 ;;
+      --lang) SCRIPT_LANG="$2"; shift 2 ;;
       *) echo "Unknown argument: $1" >&2; exit 2 ;;
     esac
   done
   [[ "$SCRIPT_LANG" == en ]] || SCRIPT_LANG=ru
   if [[ -z "$action" ]]; then
-    say "Использование: sudo bash ./web-terminal.sh --enable [--login admin] [--user root] | --disable | --status" \
-      "Usage: sudo bash ./web-terminal.sh --enable [--login admin] [--user root] | --disable | --status"
+    say "Использование: sudo bash ./web-terminal.sh --enable [--login admin,ivan] [--user root] | --disable | --status" \
+      "Usage: sudo bash ./web-terminal.sh --enable [--login admin,ivan] [--user root] | --disable | --status"
     exit 2
   fi
   cd "$(dirname "${BASH_SOURCE[0]}")"

@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -162,16 +163,21 @@ type RateLimiter struct {
 	blockFor time.Duration
 
 	mu       sync.Mutex
-	attempts map[string][]time.Time
+	attempts map[string][]attempt
 	blocked  map[string]time.Time // адрес → до какого времени
 	swept    time.Time
 	now      func() time.Time
 }
 
+type attempt struct {
+	at   time.Time
+	user int // чей пароль не подошёл, 0 — неизвестно
+}
+
 func NewRateLimiter(limit int, window, blockFor time.Duration) *RateLimiter {
 	return &RateLimiter{
 		limit: limit, window: window, blockFor: blockFor,
-		attempts: make(map[string][]time.Time),
+		attempts: make(map[string][]attempt),
 		blocked:  make(map[string]time.Time),
 		now:      time.Now,
 	}
@@ -187,10 +193,10 @@ func (r *RateLimiter) clean(ip string) {
 		delete(r.blocked, ip)
 		delete(r.attempts, ip)
 	}
-	var v []time.Time
-	for _, t := range r.attempts[ip] {
-		if now.Sub(t) < r.window {
-			v = append(v, t)
+	var v []attempt
+	for _, a := range r.attempts[ip] {
+		if now.Sub(a.at) < r.window {
+			v = append(v, a)
 		}
 	}
 	if v == nil {
@@ -224,12 +230,14 @@ func (r *RateLimiter) IsBlocked(ip string) bool {
 	return ok
 }
 
-func (r *RateLimiter) Register(ip string) {
+func (r *RateLimiter) Register(ip string) { r.RegisterFor(ip, 0) }
+
+func (r *RateLimiter) RegisterFor(ip string, user int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sweep()
 	r.clean(ip)
-	r.attempts[ip] = append(r.attempts[ip], r.now())
+	r.attempts[ip] = append(r.attempts[ip], attempt{at: r.now(), user: user})
 	if len(r.attempts[ip]) >= r.limit {
 		if _, ok := r.blocked[ip]; !ok {
 			r.blocked[ip] = r.now().Add(r.blockFor)
@@ -242,6 +250,15 @@ func (r *RateLimiter) Clear(ip string) {
 	defer r.mu.Unlock()
 	delete(r.attempts, ip)
 	delete(r.blocked, ip)
+}
+
+// Forget забывает попытки только этого пользователя: он вошёл, а до этого ошибался в своём
+// пароле. Иначе, входя в свою учётную запись, можно было бы без конца подбирать чужой пароль.
+func (r *RateLimiter) Forget(ip string, user int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.attempts[ip] = slices.DeleteFunc(r.attempts[ip], func(a attempt) bool { return a.user == user })
+	r.clean(ip)
 }
 
 func (r *RateLimiter) Left(ip string) int {

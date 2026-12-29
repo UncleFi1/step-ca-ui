@@ -45,6 +45,21 @@ func TestOldAttemptsAreForgotten(t *testing.T) {
 	}
 }
 
+func TestOwnLoginDoesNotForgetGuessesOfOthers(t *testing.T) {
+	rl := NewRateLimiter(3, 5*time.Minute, 15*time.Minute)
+	rl.RegisterFor("ip", 1)
+	rl.RegisterFor("ip", 2)
+	rl.RegisterFor("other", 2)
+	rl.Forget("ip", 2)
+	if rl.Left("ip") != 2 || rl.Left("other") != 2 {
+		t.Fatalf("attempts left: %d and %d, want 2 and 2", rl.Left("ip"), rl.Left("other"))
+	}
+	rl.Forget("ip", 1)
+	if len(rl.attempts["ip"]) != 0 || rl.Left("ip") != 3 {
+		t.Fatal("own mistakes are still counted")
+	}
+}
+
 func TestLongPasswordIsRejectedNotPanics(t *testing.T) {
 	if ok, _ := ValidatePassword("Abcde1!"+strings.Repeat("я", 40), "bob"); ok {
 		t.Fatal("password longer than bcrypt accepts passed the check")

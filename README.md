@@ -7,8 +7,8 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Made with Go](https://img.shields.io/badge/Made%20with-Go%201.22-00ADD8.svg)](https://go.dev)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](https://docs.docker.com/compose/)
-[![Current version](https://img.shields.io/badge/version-v1.9.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.9.0)
-[![Latest release](https://img.shields.io/badge/release-v1.9.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
+[![Current version](https://img.shields.io/badge/version-v1.9.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.9.1)
+[![Latest release](https://img.shields.io/badge/release-v1.9.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
 
 🇬🇧 **English** · [🇷🇺 Русский](README.ru.md)
 
@@ -20,12 +20,12 @@
 
 ## Current Release
 
-**Latest stable:** [v1.9.0](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.9.0)
+**Latest stable:** [v1.9.1](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.9.1)
 
 **Version 1.7.1 fixed security issues: if yours is older, please update.** If you use Let's Encrypt, first read "How do I update to a new version?" in the [FAQ](#faq): it tells how to keep those certificates.
 
 Highlights:
-- server terminal in the admin panel: turned on only on the server itself, every login needs a 2FA code
+- server terminal in the admin panel: allowed only on the server itself, opens after 2FA is set up, every login needs the password and a 2FA code
 - 2FA can be required by role, a code works only once, recovery codes can be reissued, and an administrator can reset 2FA for someone who lost the phone
 - the admin panel tells about a new version, and the server can install it by itself at night with a backup and a rollback on failure
 - own password is required right after the first login, with stricter password rules
@@ -61,7 +61,7 @@ Highlights:
 - 🔔 **Webhook notifications** — test webhook, failed issue/renew alerts, login burst alerts and expiry watcher *(new in v1.5.3)*
 - 🔐 **TOTP 2FA** — authenticator app, recovery codes, 2FA required by role and reset by an administrator *(updated in v1.9.0)*
 - 🔁 **Password recovery** — SMTP reset links with TTL, rate limit, audit trail and neutral public responses *(updated in v1.6.3)*
-- 🖥️ **Server console** — a terminal of the server itself, opened with a 2FA code, and predefined container checks *(updated in v1.9.0)*
+- 🖥️ **Server console** — a terminal of the server itself, opened with the password and a 2FA code, and predefined container checks *(updated in v1.9.1)*
 - 🔄 **Updates** — a notice about a new version in the admin panel and automatic nightly installation with a backup and a rollback on failure *(new in v1.8.0)*
 
 ## Quick Start
@@ -151,7 +151,7 @@ The whole thing takes 2–4 minutes on a fresh VM.
 | manager | ✅   | ✅           | ❌     | ❌           |
 | admin   | ✅   | ✅           | ✅     | ✅           |
 
-**Temporary users** can have any role; they're auto-blocked when `expires_at` passes (a goroutine checks every minute).
+**Temporary users** can have any role; they're auto-blocked when `expires_at` passes (a goroutine checks every minute). A temporary administrator has to replace the issued password, the others keep it until the account expires.
 
 ## Security
 
@@ -306,24 +306,30 @@ sudo docker compose exec postgres psql -U stepui -d stepui -c \
 <details>
 <summary><b>How do I turn on the server terminal in the admin panel?</b></summary>
 
-The terminal is off by default and cannot be turned on from the browser. First turn on 2FA in your profile, then run on the server, in the project folder:
+The installer asks about the terminal during installation. If you said no or updated from an older version, run on the server, in the project folder:
 ```bash
 sudo bash ./web-terminal.sh --enable --lang en
 ```
-Now it opens in `Admin panel → Server console`. It works as the user who ran `sudo`, choose another one with `--user name`. If there are several administrators, list those who may use it: `--login admin,ivan`.
+The terminal cannot be allowed from the browser. After that it opens by itself: the administrator sets up 2FA in the profile, and the terminal is ready in `Admin panel → Server console`. It works as the user who ran `sudo`, choose another one with `--user name`. If there are several administrators, list those who may use it: `--login admin,ivan`. This list replaces the previous one.
 
 To see the state or turn it off:
 ```bash
 sudo bash ./web-terminal.sh --status --lang en
 sudo bash ./web-terminal.sh --disable --lang en
 ```
-- Every login needs a new 2FA code. The terminal closes by itself after half an hour without input, after 8 hours, when you log out, and when the user is blocked or their role, password or 2FA changes.
-- Access is tied to your current 2FA. If you set 2FA up again, repeat `--enable`.
+- Every login needs the password and a new 2FA code. The terminal closes by itself after half an hour without input, after 8 hours, when you log out, and when the user is blocked or their role, password or 2FA changes.
+- If another administrator reset the password or 2FA, or the password was changed with a link from an email, the terminal waits for a confirmation. Make sure the account still belongs to the same person and repeat `--enable`. If there are several administrators on the list, name everyone who needs the terminal: `--enable --login admin,ivan`.
+- An administrator whose password was issued by somebody else has to replace it first, and a temporary one has to set up 2FA as well. Only then can they be confirmed. The only administrator needs no confirmation after an installation.
+- Access is tied to the account. After a reinstallation the terminal is off; after restoring the database from a backup check the list with `--status`.
+- If you turned the terminal on in version 1.9.0, repeat `--enable` once. Until then it works only with the 2FA you had at that moment.
+- For an installation without questions (`--yes`), turn the terminal on with `--web-terminal on`. With `--web-terminal off` the installer turns it off, during an update too.
 - `step-ui` logs in to the server over SSH with a separate key that is accepted only from the container network. If the server's own key has changed, the connection is refused. If you changed it yourself, repeat `--enable`.
 - The script installs `tmux`: with it, commands survive a lost connection and a restart of `step-ui`. The next login brings you back to the same window.
 - The security log records opening, closing and refusals. Typed commands are not recorded: they may contain passwords.
 
 > The terminal key is kept in the `web-terminal` folder, and the `step-ui` container can read it. Whoever breaks into `step-ui` gets access to the server too. If that is not acceptable, leave the terminal off.
+>
+> Set up 2FA as soon as you allow the terminal. Until then, anyone who knows the administrator's password can set it up on their own phone and get into the server.
 </details>
 
 <details>

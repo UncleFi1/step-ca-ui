@@ -34,13 +34,17 @@ const (
 const (
 	codeWrong     = "Неверный код 2FA"
 	codeUsed      = "Этот код уже использован, дождитесь следующего"
-	codesBlocked  = "Слишком много неверных кодов, подождите 15 минут"
+	codesBlocked  = "Слишком много неудачных попыток, подождите 15 минут"
 	recoveryWrong = "Неверный резервный код"
 )
 
-// codeTries считает неверные коды по пользователю. Счётчика входов по адресу мало:
-// зная пароль, код можно подбирать с разных адресов.
+// codeTries считает по пользователю неверные коды и неверный текущий пароль. Счётчика входов
+// по адресу мало: зная пароль, код можно подбирать с разных адресов.
 var codeTries = security.NewRateLimiter(security.LimitCount, security.LimitWindow, security.BlockTime)
+
+// passwordTurn — очередь проверок пароля у каждого пользователя (номер → *sync.Mutex). Хэш
+// сверяется долго, и без очереди сотня одновременных запросов прошла бы мимо счётчика.
+var passwordTurn sync.Map
 
 // usedCodes помнит для каждого секрета период последнего принятого кода.
 type usedCodes struct {
@@ -173,6 +177,9 @@ func (h *Handler) show2FA(w http.ResponseWriter, r *http.Request, u *models.User
 	data := h.base(w, r, "profile")
 	data["U"] = u
 	data["RecoveryCodes"] = recoveryCodes
+	if target, err := loadTerminalTarget(); err == nil {
+		data["TerminalReady"] = terminalProblem(u, target) == ""
+	}
 	if u.TOTPEnabled {
 		left, err := appdb.GetUnusedRecoveryCodes(h.db, u.ID)
 		h.showDBError(data, err)
@@ -253,7 +260,14 @@ func (h *Handler) Profile2FAConfirm(w http.ResponseWriter, r *http.Request) {
 		h.back2FA(w, r, "err", "Нет начатой настройки 2FA")
 		return
 	}
-	if problem := h.checkCode(u.ID, u.TOTPPendingSecret, r.FormValue("totp_code")); problem != "" {
+	// Пароль нужен и здесь: после настройки 2FA администратору открывается терминал сервера,
+	// и чужой открытой сессии для этого не должно хватать.
+	problem := h.checkOwnPassword(r, u)
+	if problem == "" {
+		problem = h.checkCode(u.ID, u.TOTPPendingSecret, r.FormValue("totp_code"))
+	}
+	if problem != "" {
+		_ = appdb.LogAuth(h.db, u.Username, r.RemoteAddr, false, "2FA settings: "+problem)
 		h.back2FA(w, r, "err", problem)
 		return
 	}
@@ -275,6 +289,22 @@ func (h *Handler) Profile2FAConfirm(w http.ResponseWriter, r *http.Request) {
 	h.show2FA(w, r, u, recoveryCodes)
 }
 
+// checkOwnPassword сверяет текущий пароль. Пустая строка — подошёл.
+func (h *Handler) checkOwnPassword(r *http.Request, u *models.User) string {
+	turn, _ := passwordTurn.LoadOrStore(u.ID, new(sync.Mutex))
+	turn.(*sync.Mutex).Lock()
+	defer turn.(*sync.Mutex).Unlock()
+	who := strconv.Itoa(u.ID)
+	if codeTries.IsBlocked(who) {
+		return codesBlocked
+	}
+	if !security.VerifyPassword(r.FormValue("current_password"), u.PasswordHash) {
+		codeTries.Register(who)
+		return "Неверный текущий пароль"
+	}
+	return ""
+}
+
 // confirmOwner требует пароль и второй фактор, чтобы чужая открытая сессия не могла
 // снять защиту. Подходит и резервный код: телефона может уже не быть.
 func (h *Handler) confirmOwner(w http.ResponseWriter, r *http.Request, u *models.User) bool {
@@ -282,13 +312,8 @@ func (h *Handler) confirmOwner(w http.ResponseWriter, r *http.Request, u *models
 		h.back2FA(w, r, "err", "2FA не включена")
 		return false
 	}
-	who, problem := strconv.Itoa(u.ID), ""
-	if codeTries.IsBlocked(who) {
-		problem = codesBlocked
-	} else if !security.VerifyPassword(r.FormValue("current_password"), u.PasswordHash) {
-		codeTries.Register(who)
-		problem = "Неверный текущий пароль"
-	} else {
+	problem := h.checkOwnPassword(r, u)
+	if problem == "" {
 		problem, _ = h.checkSecondFactor(u, r.FormValue("code"))
 	}
 	if problem != "" {

@@ -162,6 +162,11 @@ func shell(c ssh.Channel, command string) {
 
 // ─── Стенд: интерфейс с настоящими middleware, вошедший admin и включённый терминал ─
 
+// accountCreated — когда создан admin на стенде. adminRecord — его запись в config.
+var accountCreated = time.Unix(1700000001, 500_000_000)
+
+const adminRecord = "1:@1700000001"
+
 type terminalStand struct {
 	*stand
 	t      *testing.T
@@ -189,7 +194,7 @@ func newTerminalStand(t *testing.T) *terminalStand {
 			return []driver.Value{int64(5), s.recovery}
 		}
 		if strings.Contains(q, "FROM users WHERE id=$1") {
-			row[2], row[11], row[12] = hash, true, s.secret
+			row[2], row[5], row[11], row[12] = hash, accountCreated, true, s.secret
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if s.user != nil {
@@ -209,7 +214,7 @@ func newTerminalStand(t *testing.T) *terminalStand {
 		t.Fatal(err)
 	}
 	s.config = map[string]string{
-		"address": s.ssh.addr, "user": "root", "host": "ca-server", "ui_users": "7:0011223344556677,1:" + totpMark(s.secret), "project": "/root/it's here",
+		"address": s.ssh.addr, "user": "root", "host": "ca-server", "ui_users": "7:@5," + adminRecord, "project": "/root/it's here",
 		"host_key": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.ssh.hostKey))),
 	}
 	s.writeConfig()
@@ -295,7 +300,12 @@ func (s *terminalStand) forgetCodes() {
 
 func (s *terminalStand) open(code, csrf string) (ticket, problem string) {
 	s.t.Helper()
-	resp, err := s.client.PostForm(s.server.URL+"/admin/console/open", url.Values{"csrf_token": {csrf}, "totp_code": {code}})
+	return s.openWith(ownPassword, code, csrf)
+}
+
+func (s *terminalStand) openWith(password, code, csrf string) (ticket, problem string) {
+	s.t.Helper()
+	resp, err := s.client.PostForm(s.server.URL+"/admin/console/open", url.Values{"csrf_token": {csrf}, "current_password": {password}, "totp_code": {code}})
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -445,17 +455,43 @@ func TestTerminalRefusals(t *testing.T) {
 	refused("no csrf", s.code(), "", "обновите")
 	refused("wrong code", "000000", "tok", "Неверный код")
 	refused("empty code", "", "tok", "Неверный код")
+	// Код можно посчитать по секрету из бэкапа, поэтому без пароля он не подходит.
+	for _, password := range []string{"", "nope"} {
+		if ticket, problem := s.openWith(password, s.code(), "tok"); ticket != "" || problem != "Неверный текущий пароль." {
+			t.Errorf("password %q: ticket=%v problem=%q", password, ticket != "", problem)
+		}
+	}
+	if s.db.saw("nope") {
+		t.Error("the password is in the log")
+	}
+	codeTries.Clear("1")
 
 	s.changeUser(func(row []driver.Value) { row[11] = false })
 	refused("2FA is off", s.code(), "tok", "не разрешён")
 	s.changeUser(func(row []driver.Value) { row[0] = int64(2) })
 	refused("another administrator", s.code(), "tok", "не разрешён")
 	s.changeUser(nil)
+	s.changeUser(func(row []driver.Value) { row[17] = true })
+	refused("password or 2FA was reset by someone else", s.code(), "tok", "подтвердить на сервере")
+	s.changeUser(func(row []driver.Value) { row[5] = accountCreated.Add(time.Second) })
+	refused("another account got the number", s.code(), "tok", "не разрешён")
+	s.changeUser(func(row []driver.Value) { row[5] = nil })
+	refused("an account without a date", s.code(), "tok", "не разрешён")
+	s.changeUser(nil)
+	s.config["ui_users"] = "1"
+	s.writeConfig()
+	refused("a record without a mark", s.code(), "tok", "подтвердить на сервере")
+
+	// Запись версии 1.9.0: доступ только с той 2FA, с которой терминал включили.
 	s.config["ui_users"] = "1:" + totpMark("KRSXG5CTMVRXEZLU")
 	s.writeConfig()
-	refused("2FA was set up again", s.code(), "tok", "2FA настроена заново")
+	refused("2FA was set up again", s.code(), "tok", "подтвердить на сервере")
 	s.config["ui_users"] = "1:" + totpMark(s.secret)
 	s.writeConfig()
+	if ticket, problem := s.open(s.code(), "tok"); ticket == "" {
+		t.Errorf("a record of 1.9.0 stopped working: %s", problem)
+	}
+	s.forgetCodes()
 
 	os.Remove(filepath.Join(terminalDir, "config"))
 	refused("switched off", s.code(), "tok", "выключен")
@@ -476,6 +512,25 @@ func TestTerminalRefusals(t *testing.T) {
 		t.Errorf("%d logins to the server", logins)
 	}
 	s.waitFor("terminal.denied")
+}
+
+// Открытая до обновления страница 1.9.0 присылает только код.
+func TestOldConsolePageDoesNotBlockTheUser(t *testing.T) {
+	s := newTerminalStand(t)
+	for i := 0; i <= security.LimitCount; i++ {
+		resp, err := s.client.PostForm(s.server.URL+"/admin/console/open", url.Values{"csrf_token": {"tok"}, "totp_code": {s.code()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "обновите её") {
+			t.Fatalf("status %d: %s", resp.StatusCode, body)
+		}
+	}
+	if ticket, problem := s.open(s.code(), "tok"); ticket == "" {
+		t.Errorf("the reloaded page does not work: %s", problem)
+	}
 }
 
 func TestTerminalTicketBelongsToItsUser(t *testing.T) {
@@ -531,7 +586,9 @@ func TestTerminalClosesWhenAccessIsRevoked(t *testing.T) {
 		"not an admin":     func() { s.changeUser(func(row []driver.Value) { row[3] = "viewer" }) },
 		"2FA is off":       func() { s.changeUser(func(row []driver.Value) { row[11] = false }) },
 		"another 2FA":      func() { s.changeUser(func(row []driver.Value) { row[12] = "KRSXG5CTMVRXEZLU" }) },
+		"reset by others":  func() { s.changeUser(func(row []driver.Value) { row[17] = true }) },
 		"password changed": func() { s.changeUser(func(row []driver.Value) { row[2] = "$2a$10$other" }) },
+		"restored base":    func() { s.changeUser(func(row []driver.Value) { row[5] = time.Now() }) },
 		"switched off":     func() { os.Remove(filepath.Join(terminalDir, "config")) },
 	} {
 		ws := s.terminal()
@@ -563,6 +620,10 @@ func TestConsolePageStates(t *testing.T) {
 		!strings.Contains(html, `bash &#39;/root/it&#39;\&#39;&#39;s here/auto-update.sh&#39; --now`) {
 		t.Error("the terminal is ready, but the page does not offer it")
 	}
+	// Без JavaScript браузер отправил бы форму сам и методом GET записал бы пароль в адрес.
+	if html := s.get("/admin/console"); !strings.Contains(html, `method="POST" action="/admin/console/open"`) {
+		t.Error("without JavaScript the password gets into the address")
+	}
 	expect := func(name, want string) {
 		t.Helper()
 		html := s.get("/admin/console")
@@ -573,14 +634,31 @@ func TestConsolePageStates(t *testing.T) {
 			t.Errorf("%s: the page shows the key or the address", name)
 		}
 	}
+	const promise, command = "откроется, как только вы настроите 2FA", "web-terminal.sh --enable<"
 	s.changeUser(func(row []driver.Value) { row[11] = false })
 	expect("2FA is off", "Включить 2FA")
+	expect("2FA is off", promise)
+	s.changeUser(func(row []driver.Value) { row[11], row[17] = false, true })
+	expect("2FA is off and the password was reset", "Включить 2FA")
+	expect("2FA is off and the password was reset", command)
+	if strings.Contains(s.get("/admin/console"), promise) {
+		t.Error("2FA alone will not open the terminal, but the page says it will")
+	}
 	s.changeUser(func(row []driver.Value) { row[0] = int64(2) })
-	expect("another administrator", "--enable --login admin")
+	expect("another administrator", "--enable --login admin<")
+	s.changeUser(func(row []driver.Value) { row[0], row[1] = int64(2), "it's; reboot" })
+	expect("a login that is a command", "--login &#39;it&#39;\\&#39;&#39;s; reboot&#39;<")
 	s.changeUser(nil)
 	s.config["ui_users"] = "1:" + totpMark("KRSXG5CTMVRXEZLU")
 	s.writeConfig()
-	expect("2FA was set up again", "заново настроили 2FA")
+	expect("2FA was set up again", "нужно подтвердить на сервере")
+	s.changeUser(func(row []driver.Value) { row[11] = false })
+	expect("2FA of 1.9.0 is off", command)
+	s.config["ui_users"] = adminRecord
+	s.writeConfig()
+	s.changeUser(func(row []driver.Value) { row[17] = true })
+	expect("reset by someone else", "нужно подтвердить на сервере")
+	s.changeUser(nil)
 	os.WriteFile(filepath.Join(terminalDir, "id_ed25519"), []byte("garbage"), 0o600)
 	expect("damaged key", "не до конца")
 	os.Remove(filepath.Join(terminalDir, "config"))

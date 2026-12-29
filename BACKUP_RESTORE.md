@@ -157,6 +157,16 @@ sudo docker compose logs --tail=100 step-ui
 Then log in and open `Admin -> About`. Preflight should not report critical
 errors.
 
+If the server terminal is on, check who can use it. An older database may bring
+back administrators you have removed and passwords you have changed:
+
+```bash
+sudo bash ./web-terminal.sh --status --lang en
+```
+
+Name the right administrators with `--enable --login name`, or turn the terminal
+off with `--disable`.
+
 ## Restore From A CLI Backup Directory
 
 CLI backups created by `install.sh --mode backup` are directories, not a single

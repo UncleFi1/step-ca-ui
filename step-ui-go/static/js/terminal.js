@@ -1,10 +1,11 @@
-// Терминал сервера: код 2FA → одноразовый пропуск → WebSocket.
+// Терминал сервера: пароль и код 2FA → одноразовый пропуск → WebSocket.
 (function () {
   'use strict';
   const box = document.getElementById('terminal');
   if (!box) return;
 
   const form = document.getElementById('terminalForm');
+  const password = document.getElementById('terminalPassword');
   const code = document.getElementById('terminalCode');
   const submit = form.querySelector('button');
   const status = document.getElementById('terminalStatus');
@@ -90,8 +91,7 @@
       if (document.fullscreenElement) document.exitFullscreen();
       box.classList.remove('open');
       submit.disabled = false;
-      code.value = '';
-      code.focus();
+      password.focus();
       if (left) say('Вы отключились. Запущенные команды продолжают работать.');
       else say(reason || 'Связь прервалась. Запущенные команды продолжают работать, войдите ещё раз.', reason !== 'Сеанс завершён.');
     };
@@ -110,6 +110,7 @@
       }
       const data = await reply.json();
       if (data.ticket) {
+        password.value = code.value = ''; // пароль не должен ждать на странице
         connect(data.ticket);
         return;
       }

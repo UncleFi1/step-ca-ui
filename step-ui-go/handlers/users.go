@@ -29,6 +29,9 @@ func checkUsername(name string) error {
 	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, unicode.IsControl) {
 		return errors.New("Логин длиннее 100 символов или содержит недопустимые")
 	}
+	if strings.Contains(name, ",") { // она разделяет логины в web-terminal.sh --login
+		return errors.New("В логине не должно быть запятой")
+	}
 	return nil
 }
 
@@ -196,16 +199,16 @@ func (h *Handler) changeUser(w http.ResponseWriter, r *http.Request) {
 		done(appdb.UpdateUserActive(h.db, uid, true), "user.unblock", "Пользователь разблокирован")
 
 	case "reset_password":
+		if self {
+			h.flash(w, r, "err", "Свой пароль меняйте в профиле")
+			return
+		}
 		newPW := r.FormValue("new_password")
 		if ok, msg := security.ValidatePassword(newPW, u.Username); !ok {
 			h.flash(w, r, "err", msg)
 			return
 		}
-		text := "Пароль сброшен. При входе пользователь задаст свой"
-		if self {
-			text = "Пароль сброшен"
-		}
-		done(appdb.UpdateUserPassword(h.db, uid, security.HashPassword(newPW), !self), "user.reset_password", text)
+		done(appdb.ResetUserPassword(h.db, uid, security.HashPassword(newPW), true), "user.reset_password", "Пароль сброшен. При входе пользователь задаст свой")
 
 	case "reset_2fa":
 		if self {
@@ -216,7 +219,7 @@ func (h *Handler) changeUser(w http.ResponseWriter, r *http.Request) {
 			h.flash(w, r, "err", "2FA у пользователя не включена")
 			return
 		}
-		done(appdb.DisableUserTOTP(h.db, uid), "user.reset_2fa", "2FA сброшена. Пользователь войдёт по паролю и настроит её заново")
+		done(appdb.ResetUserTOTP(h.db, uid), "user.reset_2fa", "2FA сброшена. Пользователь войдёт по паролю и настроит её заново")
 	}
 }
 
@@ -280,9 +283,9 @@ func (h *Handler) ProfilePost(w http.ResponseWriter, r *http.Request) {
 		username := trimStr(r.FormValue("username"))
 		displayName := trimStr(r.FormValue("display_name"))
 		email := trimStr(r.FormValue("email"))
-		err := checkUsername(username)
-		if err == nil {
-			err = checkEmail(email)
+		err := checkEmail(email)
+		if err == nil && username != si.Username {
+			err = checkUsername(username)
 		}
 		if err == nil && utf8.RuneCountInString(displayName) > 100 {
 			err = errors.New("Имя длиннее 100 символов")
@@ -315,13 +318,19 @@ func (h *Handler) ProfilePost(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "change_password", "":
-		current := r.FormValue("current_password")
 		newPW := r.FormValue("new_password")
 		confirm := r.FormValue("confirm_password")
 
-		u, _ := appdb.GetUserByID(h.db, si.UserID)
-		if u == nil || !security.VerifyPassword(current, u.PasswordHash) {
-			h.flash(w, r, "err", "Неверный текущий пароль")
+		u, err := appdb.GetUserByID(h.db, si.UserID)
+		if err != nil {
+			log.Printf("password change: uid=%d: %v", si.UserID, err)
+			h.flash(w, r, "err", "База данных не отвечает. Попробуйте позже.")
+			http.Redirect(w, r, "/profile", http.StatusFound)
+			return
+		}
+		if problem := h.checkOwnPassword(r, u); problem != "" {
+			_ = appdb.LogAuth(h.db, u.Username, r.RemoteAddr, false, "Password change: "+problem)
+			h.flash(w, r, "err", problem)
 			http.Redirect(w, r, "/profile", http.StatusFound)
 			return
 		}
