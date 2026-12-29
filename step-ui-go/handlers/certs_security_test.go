@@ -72,7 +72,12 @@ type fakeConn struct{ f *fakeDB }
 
 func (fakeConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not supported") }
 func (fakeConn) Close() error                        { return nil }
-func (fakeConn) Begin() (driver.Tx, error)           { return nil, errors.New("not supported") }
+func (fakeConn) Begin() (driver.Tx, error)           { return fakeTx{}, nil }
+
+type fakeTx struct{}
+
+func (fakeTx) Commit() error   { return nil }
+func (fakeTx) Rollback() error { return nil }
 
 func (c fakeConn) ExecContext(_ context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	c.f.record(q, args)

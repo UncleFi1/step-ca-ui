@@ -77,7 +77,7 @@ func (h *Handler) AdminConsolePost(w http.ResponseWriter, r *http.Request) {
 	c, ok := findAdminConsoleCommand(commandID)
 	if !ok {
 		h.auditSecurity(r, "console.denied command_id="+commandID)
-		data["ConsoleError"] = "Команда не входит в allowlist."
+		data["ConsoleError"] = "Такой команды в списке нет."
 		h.render(w, "admin_console", data)
 		return
 	}
@@ -96,9 +96,10 @@ func (h *Handler) adminConsoleData(w http.ResponseWriter, r *http.Request) map[s
 	data["MaxOutputKB"] = adminConsoleMaxOut / 1024
 
 	si := h.sessionInfo(r)
-	if u, err := appdb.GetUserByID(h.db, si.UserID); err == nil && u != nil {
-		data["TOTPEnabled"] = u.TOTPEnabled
-	}
+	u, err := appdb.GetUserByID(h.db, si.UserID)
+	h.showDBError(data, err)
+	data["TOTPEnabled"] = u != nil && u.TOTPEnabled
+	data["Terminal"] = h.terminalPage(u)
 	return data
 }
 

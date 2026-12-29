@@ -70,6 +70,9 @@ func (h *Handler) Users(w http.ResponseWriter, r *http.Request) {
 	h.showDBError(data, err)
 	data["Users"] = users
 	data["FailCounts"] = failCounts
+	require2FA, err := appdb.GetRequire2FA(h.db)
+	h.showDBError(data, err)
+	data["Require2FA"] = require2FA
 	h.render(w, "admin_users", data)
 }
 
@@ -122,6 +125,20 @@ func (h *Handler) changeUser(w http.ResponseWriter, r *http.Request) {
 			h.auditSecurity(r, fmt.Sprintf("ip.unblock target=%s", ip))
 			h.flash(w, r, "ok", fmt.Sprintf("IP %s разблокирован", ip))
 		}
+		return
+
+	case "require_2fa":
+		role := r.FormValue("role")
+		if role != "" && !validRole(role) {
+			h.flash(w, r, "err", "Неизвестная роль")
+			return
+		}
+		if err := appdb.SetRequire2FA(h.db, role); err != nil {
+			h.saveFailed(w, r, err)
+			return
+		}
+		h.auditSecurity(r, "2fa.require role="+role)
+		h.flash(w, r, "ok", "Требование 2FA сохранено")
 		return
 	}
 
@@ -189,6 +206,17 @@ func (h *Handler) changeUser(w http.ResponseWriter, r *http.Request) {
 			text = "Пароль сброшен"
 		}
 		done(appdb.UpdateUserPassword(h.db, uid, security.HashPassword(newPW), !self), "user.reset_password", text)
+
+	case "reset_2fa":
+		if self {
+			h.flash(w, r, "err", "Свою 2FA отключайте в профиле")
+			return
+		}
+		if !u.TOTPEnabled {
+			h.flash(w, r, "err", "2FA у пользователя не включена")
+			return
+		}
+		done(appdb.DisableUserTOTP(h.db, uid), "user.reset_2fa", "2FA сброшена. Пользователь войдёт по паролю и настроит её заново")
 	}
 }
 

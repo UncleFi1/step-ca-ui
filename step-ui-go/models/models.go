@@ -20,7 +20,12 @@ type User struct {
 	ExpiresAt         *time.Time // только у временных пользователей
 	// MustChangePassword — пароль выдан, а не выбран: до смены никуда не пускаем.
 	MustChangePassword bool
+	// MustEnable2FA — для роли 2FA обязательна, а она выключена: пускаем только к настройке.
+	MustEnable2FA bool
 }
+
+// RoleLevel — старшинство ролей: старшей доступно всё, что и младшей.
+var RoleLevel = map[string]int{"viewer": 1, "manager": 2, "admin": 3}
 
 type AuthLog struct {
 	ID        int

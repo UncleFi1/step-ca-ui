@@ -7,6 +7,8 @@ require (
 	github.com/go-chi/chi/v5 v5.0.12
 	github.com/gorilla/sessions v1.2.2
 	github.com/lib/pq v1.10.9
+	golang.org/x/crypto v0.24.0
+	golang.org/x/net v0.26.0
 )
 
 require (
@@ -21,9 +23,7 @@ require (
 	github.com/hashicorp/go-retryablehttp v0.7.7 // indirect
 	github.com/miekg/dns v1.1.59 // indirect
 	github.com/pquerna/otp v1.4.0 // indirect
-	golang.org/x/crypto v0.24.0 // indirect
 	golang.org/x/mod v0.18.0 // indirect
-	golang.org/x/net v0.26.0 // indirect
 	golang.org/x/sync v0.7.0 // indirect
 	golang.org/x/sys v0.21.0 // indirect
 	golang.org/x/text v0.16.0 // indirect

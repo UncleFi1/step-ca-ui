@@ -1,27 +1,60 @@
 {{define "content"}}
 <div class="admin-page-header">
   <h1 class="admin-page-title">Консоль сервера</h1>
-  <p class="admin-page-subtitle">Ограниченный запуск разрешённых diagnostic-команд внутри контейнера step-ui</p>
+  <p class="admin-page-subtitle">Командная строка самого сервера и быстрые проверки контейнера step-ui</p>
 </div>
 
-<div class="card admin-console-warning">
+<div class="card">
+  <div class="card-header"><strong>Терминал сервера</strong></div>
   <div class="card-body">
-    <strong>Режим allowlist</strong>
-    <p class="muted">
-      Свободный shell отключён. Доступны только заранее разрешённые команды без пользовательских аргументов.
-      Каждый запуск фиксируется в журнале безопасности.
-    </p>
-    {{if .TOTPEnabled}}
-      <span class="badge ok">2FA включена</span>
+    {{with .Terminal}}
+    {{if eq .State "ready"}}
+    <div id="terminal" class="terminal-box" data-target="{{.Target.User}}@{{.Target.Host}}">
+      <form id="terminalForm" class="terminal-form" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label for="terminalCode">Код 2FA из приложения</label>
+        <div class="terminal-form-row">
+          <input id="terminalCode" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" required>
+          <button class="btn primary" type="submit">Открыть терминал</button>
+        </div>
+        <p class="muted">Вы войдёте на сервер {{.Target.Host}} как {{.Target.User}}. Вход и выход записываются в журнал безопасности.</p>
+      </form>
+      <div class="terminal-head">
+        <span id="terminalStatus" class="terminal-status" role="status"></span>
+      </div>
+      <div id="terminalScreen" class="terminal-screen"></div>
+      <div id="terminalBar" class="terminal-bar">
+        <span class="terminal-bar-note">Подставить команду:</span>
+        {{range .Hints}}<button type="button" class="btn btn-ghost btn-sm" data-command="{{.Command}}" title="{{.Command}}">{{.Label}}</button>{{end}}
+        <span class="terminal-bar-gap"></span>
+        <button type="button" class="btn btn-ghost btn-sm" id="terminalFull">Во весь экран</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="terminalClose">Отключиться</button>
+      </div>
+    </div>
+    <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
+    <script src="/static/vendor/xterm/xterm.js"></script>
+    <script src="/static/vendor/xterm/addon-fit.js"></script>
+    <script src="/static/js/terminal.js?v={{$.Update.Current}}"></script>
+    {{else if eq .State "no2fa"}}
+    <p>Терминал открывается по коду 2FA, а в вашем профиле она выключена.</p>
+    <a href="/profile/2fa" class="btn primary">Включить 2FA</a>
+    {{else if eq .State "new2fa"}}
+    <p>Вы заново настроили 2FA. Подтвердите на сервере, что это вы, командой в папке проекта:</p>
+    <code class="terminal-command">sudo bash ./web-terminal.sh --enable</code>
+    {{else if eq .State "denied"}}
+    <p>Терминал включён, но вам он не разрешён. Список администраторов задаётся на сервере, в папке проекта:</p>
+    <code class="terminal-command">sudo bash ./web-terminal.sh --enable --login {{$.Session.Username}}</code>
     {{else}}
-      <span class="badge warn">2FA не включена</span>
-      <a href="/profile/2fa" class="btn btn-ghost btn-sm">Настроить 2FA</a>
+    <p>{{if eq .State "broken"}}Терминал настроен не до конца.{{else}}Терминал выключен.{{end}} Включить его можно только на самом сервере, в папке проекта:</p>
+    <code class="terminal-command">sudo bash ./web-terminal.sh --enable</code>
+    {{if not $.TOTPEnabled}}<p>Сначала <a href="/profile/2fa">включите 2FA</a> в своём профиле: терминал открывается по её коду.</p>{{end}}
+    {{end}}
     {{end}}
   </div>
 </div>
 
-<div class="card">
-  <div class="card-header"><strong>Запуск команды</strong></div>
+<details class="card admin-console-checks" {{if or .Result .ConsoleError (ne .Terminal.State "ready")}}open{{end}}>
+  <summary class="card-header"><strong>Проверки внутри контейнера step-ui</strong></summary>
   <div class="card-body">
     {{if .ConsoleError}}<div class="flash err">{{.ConsoleError}}</div>{{end}}
     <form method="POST" action="/admin/console" class="admin-console-form">
@@ -31,38 +64,21 @@
         <select id="command_id" name="command_id" required>
           <option value="">Выберите команду</option>
           {{range .Commands}}
-            <option value="{{.ID}}" {{if eq $.SelectedCommandID .ID}}selected{{end}}>{{.Label}} — {{.Name}}{{range .Args}} {{.}}{{end}}</option>
+            <option value="{{.ID}}" {{if eq $.SelectedCommandID .ID}}selected{{end}}>{{.Label}}: {{.Description}}</option>
           {{end}}
         </select>
         <button class="btn primary" type="submit">Выполнить</button>
       </div>
-      <div class="admin-console-command-list">
-        {{range .Commands}}
-          <div class="admin-console-command">
-            <code>{{.Name}}{{range .Args}} {{.}}{{end}}</code>
-            <span>{{.Description}}</span>
-          </div>
-        {{end}}
-      </div>
     </form>
-  </div>
-</div>
-
-{{if .Result}}
-<div class="card">
-  <div class="card-header admin-console-result-head">
-    <strong>Результат</strong>
-    {{if .Result.Success}}<span class="badge ok">exit 0</span>{{else}}<span class="badge danger">exit {{.Result.ExitCode}}</span>{{end}}
-  </div>
-  <div class="card-body">
+    {{with .Result}}
     <div class="admin-console-meta">
-      <span><b>Команда:</b> <code>{{.Result.CommandLine}}</code></span>
-      <span><b>Время:</b> {{.Result.Duration}}</span>
-      <span><b>Лимит:</b> {{.Timeout}}, {{.MaxOutputKB}} KB</span>
-      {{if .Result.Truncated}}<span class="badge warn">output truncated</span>{{end}}
+      {{if .Success}}<span class="badge ok">Выполнено</span>{{else}}<span class="badge danger">{{if .TimedOut}}Не успела за {{$.Timeout}}{{else}}Код ошибки {{.ExitCode}}{{end}}</span>{{end}}
+      <span><code>{{.CommandLine}}</code></span>
+      <span>{{.Duration}}</span>
+      {{if .Truncated}}<span class="badge warn">Показаны первые {{$.MaxOutputKB}} КБ</span>{{end}}
     </div>
-    <pre class="admin-console-output">{{.Result.Output}}</pre>
+    <pre class="admin-console-output">{{.Output}}</pre>
+    {{end}}
   </div>
-</div>
-{{end}}
+</details>
 {{end}}

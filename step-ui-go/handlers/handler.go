@@ -21,7 +21,7 @@ var StartedAt time.Time
 
 // Версионирование — переопределяется через ldflags при сборке
 var (
-	Version   = "1.8.0"
+	Version   = "1.9.0"
 	BuildDate = "2026-12-29"
 	GitCommit = "unknown"
 )
@@ -38,7 +38,9 @@ type Handler struct {
 	store *sessions.CookieStore
 	tmpls map[string]*template.Template
 
-	updates *updateChecker // nil — проверка новых версий выключена
+	updates   *updateChecker // nil — проверка новых версий выключена
+	terminals terminals
+	codes     usedCodes
 }
 
 func New(db *sql.DB, cfg *config.Config, store *sessions.CookieStore) *Handler {
@@ -131,8 +133,7 @@ func (h *Handler) templateFuncs() template.FuncMap {
 			return t.Local().Format("2006-01-02 15:04:05")
 		},
 		"hasRole": func(role, minRole string) bool {
-			levels := map[string]int{"viewer": 1, "manager": 2, "admin": 3}
-			return levels[role] >= levels[minRole]
+			return models.RoleLevel[role] >= models.RoleLevel[minRole]
 		},
 		"isActive": func(page, current string) string {
 			if page == current {

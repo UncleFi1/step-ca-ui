@@ -204,6 +204,8 @@ t() {
     en:auto_update) echo "Update automatically every night (with a backup and a rollback on failure)" ;;
     ru:auto_update_failed) echo "Не удалось настроить автообновление. Повторите: sudo bash ./auto-update.sh --enable" ;;
     en:auto_update_failed) echo "Cannot set up automatic updates. Try again: sudo bash ./auto-update.sh --enable" ;;
+    ru:web_terminal_failed) echo "Терминал в админ-панели не работает. Повторите: sudo bash ./web-terminal.sh --enable" ;;
+    en:web_terminal_failed) echo "The terminal in the admin panel does not work. Try again: sudo bash ./web-terminal.sh --enable" ;;
     ru:update_done) echo "Обновление завершено" ;;
     en:update_done) echo "Update completed" ;;
     ru:install_done) echo "Установка завершена" ;;
@@ -738,7 +740,7 @@ backup_update() {
 
   say_step "$(t backup_start)"
   {
-    tar_backup --exclude='./.git' --exclude='./backups' --exclude='./credentials.txt' \
+    tar_backup --exclude='./.git' --exclude='./backups' --exclude='./credentials.txt' --exclude='./web-terminal' \
       -czf "$backup_dir/project-files.tgz" -C "$PROJECT_DIR" . || failed+=" project-files.tgz"
     if [[ -f .env ]]; then cp .env "$backup_dir/.env" || failed+=" .env"; fi
 
@@ -913,6 +915,14 @@ setup_auto_update() {
   fi
 }
 
+# Сеть контейнеров могла смениться, а ключ терминала принимается только из неё.
+refresh_web_terminal() {
+  local root=""
+  [[ $EUID -eq 0 ]] || root=sudo
+  [[ -f web-terminal.sh && -d web-terminal ]] && $root test -f web-terminal/config || return 0
+  run $root bash ./web-terminal.sh --refresh --lang "$LANG_CHOICE" || say_warn "$(t web_terminal_failed)"
+}
+
 update_mode() {
   [[ -f .env ]] || die "$(t update_requires_env)"
   if [[ "$RESUME" != "1" ]]; then
@@ -937,6 +947,7 @@ update_mode() {
   wait_all_services "$url" || healthy=false
   if $healthy; then
     setup_auto_update
+    refresh_web_terminal
     # Всё работает: откатывать прерванное автообновление больше не нужно.
     if [[ -f update-state/pending ]]; then
       if [[ $EUID -eq 0 ]]; then rm -f update-state/pending; else sudo rm -f update-state/pending; fi

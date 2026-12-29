@@ -37,19 +37,20 @@
 <div class="card" style="margin-bottom:16px">
   <div class="card-header"><h3>Список пользователей</h3></div>
   <div class="tbl-wrap">
-  <table class="tbl" id="usersTable" style="min-width:700px">
+  <table class="tbl" id="usersTable" style="min-width:940px">
     <colgroup>
-          <col style="width:140px">
-          <col style="width:90px">
-          <col style="width:90px">
-          <col style="width:160px">
-          <col style="width:160px">
-          <col style="width:110px">
-          <col style="width:160px">
+          <col style="width:120px">
+          <col style="width:80px">
+          <col style="width:115px">
+          <col style="width:85px">
+          <col style="width:125px">
+          <col style="width:105px">
+          <col style="width:80px">
+          <col style="width:125px">
           <col>
         </colgroup>
     
-    <thead><tr><th>Логин</th><th>Роль</th><th>Статус</th><th>Последний вход</th><th>Последний IP</th><th>Ошибок 24ч</th><th>Создан</th><th>Действия</th></tr></thead>
+    <thead><tr><th>Логин</th><th>Роль</th><th>Статус</th><th>2FA</th><th>Последний вход</th><th>Последний IP</th><th>Ошибок 24ч</th><th>Создан</th><th>Действия</th></tr></thead>
     <tbody>
     {{range .Users}}
     <tr data-username="{{.Username}}" data-role="{{.Role}}" data-status="{{if .IsActive}}active{{else}}blocked{{end}}">
@@ -68,6 +69,7 @@
         {{else}}<span class="badge gray">viewer</span>{{end}}
       </td>
       <td>{{if .IsActive}}<span class="badge ok">активен</span>{{else}}<span class="badge danger">заблокирован</span>{{end}}</td>
+      <td>{{if .TOTPEnabled}}<span class="badge ok">включена</span>{{else}}<span class="badge gray">нет</span>{{end}}</td>
       <td style="color:var(--muted)">{{fmtTime .LastLogin}}</td>
       <td style="color:var(--muted)">{{if .LastIP}}{{deref .LastIP}}{{else}}&mdash;{{end}}</td>
       <td>{{$fc := index $.FailCounts .ID}}{{if gt $fc 0}}<span class="badge danger">{{$fc}}</span>{{else}}0{{end}}</td>
@@ -103,7 +105,28 @@
   </div>
 </div>
 
-<div class="card" style="max-width:560px">
+<div class="users-forms">
+<div class="card">
+  <div class="card-header"><h3>Обязательная 2FA</h3></div>
+  <div class="card-body">
+    <form method="POST" action="/admin/users">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="action" value="require_2fa">
+      <div class="form-full">
+        <label>Кому обязательна</label>
+        <select name="role">
+          <option value="">Никому</option>
+          <option value="admin" {{if eq .Require2FA "admin"}}selected{{end}}>Администраторам</option>
+          <option value="manager" {{if eq .Require2FA "manager"}}selected{{end}}>Администраторам и менеджерам</option>
+          <option value="viewer" {{if eq .Require2FA "viewer"}}selected{{end}}>Всем</option>
+        </select>
+      </div>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 12px">Кто ещё не включил 2FA, сможет открыть только её настройку.</p>
+      <button type="submit" class="btn" style="padding:8px 18px;font-weight:600">Сохранить</button>
+    </form>
+  </div>
+</div>
+<div class="card">
   <div class="card-header"><h3>Добавить пользователя</h3></div>
   <div class="card-body">
     <form method="POST" action="/admin/users">
@@ -125,8 +148,11 @@
     </form>
   </div>
 </div>
+</div>
 
 <style>
+.users-forms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:14px;align-items:start}
+.users-forms .card{margin:0}
 .user-link{
   color:var(--text);text-decoration:none;transition:color .12s;
   display:inline-block;padding:2px 0;

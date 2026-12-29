@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/pquerna/otp/totp"
 	appdb "step-ui/db"
 	mw "step-ui/middleware"
 	"step-ui/models"
@@ -130,30 +129,35 @@ func (h *Handler) loginPost2FA(w http.ResponseWriter, r *http.Request, uid int) 
 	}
 	if user == nil || !user.IsActive || !user.TOTPEnabled {
 		h.clearPending2FA(w, r)
-		h.flash(w, r, "err", "2FA сессия недействительна")
+		h.flash(w, r, "err", "Введите логин и пароль ещё раз")
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
 	}
-	code := r.FormValue("totp_code")
-	recovery := r.FormValue("recovery_code")
-	ok := totp.Validate(code, user.TOTPSecret)
-	recoveryUsed := false
-	if !ok && recovery != "" {
-		ok = h.verifyRecoveryCode(user.ID, recovery)
-		recoveryUsed = ok
+	value := r.FormValue("recovery_code")
+	if value == "" {
+		value = r.FormValue("totp_code")
 	}
-	if !ok {
-		h.loginFailed(w, r, user.Username, "Неверный 2FA код", "Неверный 2FA или recovery код")
+	problem, recovery := h.checkSecondFactor(user, value)
+	switch problem {
+	case "":
+	case codeUsed, codesBlocked: // это не подбор, попытку не считаем
+		appdb.LogAuth(h.db, user.Username, r.RemoteAddr, false, problem)
+		h.flash(w, r, "err", problem)
+		http.Redirect(w, r, "/login", http.StatusFound)
+		return
+	default:
+		h.loginFailed(w, r, user.Username, problem, problem)
 		return
 	}
-	reason := ""
-	if recoveryUsed {
-		reason = appdb.RecoveryLoginReason
+	if !recovery {
+		h.completeLogin(w, r, user, "")
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
 	}
-	h.completeLogin(w, r, user, reason)
-	http.Redirect(w, r, "/", http.StatusFound)
+	h.completeLogin(w, r, user, appdb.RecoveryLoginReason)
+	h.flash(w, r, "ok", "Вы вошли по резервному коду, больше он не подойдёт. Здесь можно получить новые коды или настроить 2FA заново")
+	http.Redirect(w, r, mw.TwoFAPath, http.StatusFound)
 }
-
 func (h *Handler) pending2FAUserID(r *http.Request) int {
 	s := h.sess(r)
 	rawID, ok := s.Values["pending_2fa_user_id"].(int)
@@ -188,7 +192,7 @@ func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, user *mo
 	s.Values["role"] = user.Role
 	s.Values["last_activity"] = time.Now().Unix()
 	s.Values["csrf_token"] = security.GenerateToken()
-	s.Values[mw.PasswordKey] = security.PasswordFingerprint(user.PasswordHash)
+	s.Values[mw.PasswordKey] = mw.SessionMark(user)
 	if err := s.Save(r, w); err != nil {
 		log.Printf("login: session is not saved: uid=%d err=%v", user.ID, err)
 	}
@@ -202,6 +206,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	si := h.sessionInfo(r)
 	if si.UserID != 0 {
 		appdb.LogAuth(h.db, si.Username, r.RemoteAddr, true, "Выход")
+		h.terminals.closeFor(si.UserID, "Вы вышли из админ-панели.")
 	}
 	s := h.sess(r)
 	s.Values = map[interface{}]interface{}{}

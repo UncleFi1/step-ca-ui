@@ -72,6 +72,7 @@ services:
       - step-ui-le-certs:/opt/step-ui/le-certs
       - step-ca-data:/home/step:ro
       - ./update-state:/opt/step-ui/update-state:ro   # итоги auto-update.sh для админ-панели
+      - ./web-terminal:/opt/step-ui/web-terminal:ro   # ключ терминала, создаёт web-terminal.sh
     environment:
       TZ: "${TZ:-UTC}"
       DATABASE_URL: "postgres://stepui:${POSTGRES_PASSWORD:?is not set in .env, run ./install.sh --mode update}@postgres:5432/stepui?sslmode=disable"

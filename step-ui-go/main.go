@@ -101,6 +101,13 @@ func init() {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "check-terminal" { // так web-terminal.sh проверяет вход
+		if err := handlers.CheckTerminal(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	handlers.StartedAt = time.Now()
 	// Регистрируем типы для gob (gorilla/sessions)
 	gob.Register(int(0))
@@ -231,6 +238,8 @@ func main() {
 			r.Get("/admin/security", h.SecurityLog)
 			r.Get("/admin/console", h.AdminConsoleGet)
 			r.Post("/admin/console", h.AdminConsolePost)
+			r.Post("/admin/console/open", h.AdminConsoleOpen)
+			r.Get("/admin/console/ws", h.AdminConsoleWS)
 			r.Get("/admin/about", h.AdminAboutGet)
 			r.Get("/admin/integrity", h.AdminIntegrityGet)
 			r.Get("/admin/backup", h.AdminBackupGet)
@@ -263,6 +272,7 @@ func main() {
 		r.Post("/profile/2fa/start", h.Profile2FAStart)
 		r.Get("/profile/2fa/qr", h.Profile2FAQR)
 		r.Post("/profile/2fa/confirm", h.Profile2FAConfirm)
+		r.Post("/profile/2fa/recovery", h.Profile2FARecovery)
 		r.Post("/profile/2fa/disable", h.Profile2FADisable)
 	})
 

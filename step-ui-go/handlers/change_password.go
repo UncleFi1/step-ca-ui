@@ -30,7 +30,8 @@ func (h *Handler) setOwnPassword(r *http.Request, u *models.User, newPW string) 
 	if err := appdb.UpdateUserPassword(h.db, u.ID, hash, false); err != nil {
 		return err
 	}
-	h.sess(r).Values[mw.PasswordKey] = security.PasswordFingerprint(hash)
+	u.PasswordHash = hash
+	h.sess(r).Values[mw.PasswordKey] = mw.SessionMark(u)
 	h.auditSecurity(r, "user.change_own_password")
 	return nil
 }

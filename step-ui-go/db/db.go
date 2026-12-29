@@ -120,6 +120,10 @@ func InitSchema(d *sql.DB) error {
 			created_at TIMESTAMPTZ DEFAULT NOW()
 		);
 		CREATE INDEX IF NOT EXISTS idx_recovery_codes_user ON user_recovery_codes(user_id);
+		CREATE TABLE IF NOT EXISTS security_settings (
+			id INT PRIMARY KEY CHECK (id=1),
+			require_2fa VARCHAR(20) NOT NULL DEFAULT ''
+		);
 	`); err != nil {
 		return err
 	}
@@ -228,18 +232,20 @@ func GetUserByUsername(d *sql.DB, username string) (*models.User, error) {
 func GetUserByID(d *sql.DB, id int) (*models.User, error) {
 	u := &models.User{}
 	var displayName, email, theme sql.NullString
+	var require2FA string
 	err := d.QueryRow(`SELECT id, username, password_hash, role, is_active, created_at, last_login, last_ip,
 		COALESCE(display_name,''), COALESCE(email,''), COALESCE(theme,'dark'),
 		COALESCE(totp_enabled,false), COALESCE(totp_secret,''), COALESCE(totp_pending_secret,''), expires_at,
-		must_change_password
+		COALESCE((SELECT require_2fa FROM security_settings),''), must_change_password
 		FROM users WHERE id=$1`, id).Scan(
 		&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.IsActive,
 		&u.CreatedAt, &u.LastLogin, &u.LastIP, &displayName, &email, &theme,
-		&u.TOTPEnabled, &u.TOTPSecret, &u.TOTPPendingSecret, &u.ExpiresAt, &u.MustChangePassword,
+		&u.TOTPEnabled, &u.TOTPSecret, &u.TOTPPendingSecret, &u.ExpiresAt, &require2FA, &u.MustChangePassword,
 	)
 	if err != nil {
 		return nil, err
 	}
+	u.MustEnable2FA = require2FA != "" && !u.TOTPEnabled && models.RoleLevel[u.Role] >= models.RoleLevel[require2FA]
 	u.DisplayName = displayName.String
 	u.Email = email.String
 	u.Theme = theme.String
@@ -250,7 +256,7 @@ func GetUserByID(d *sql.DB, id int) (*models.User, error) {
 }
 
 func GetAllUsers(d *sql.DB) ([]*models.User, error) {
-	rows, err := d.Query(`SELECT id,username,password_hash,role,is_active,created_at,last_login,last_ip FROM users ORDER BY id`)
+	rows, err := d.Query(`SELECT id,username,password_hash,role,is_active,created_at,last_login,last_ip,COALESCE(totp_enabled,false) FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +264,7 @@ func GetAllUsers(d *sql.DB) ([]*models.User, error) {
 	var users []*models.User
 	for rows.Next() {
 		u := &models.User{}
-		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.IsActive, &u.CreatedAt, &u.LastLogin, &u.LastIP); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.IsActive, &u.CreatedAt, &u.LastLogin, &u.LastIP, &u.TOTPEnabled); err != nil {
 			return nil, err
 		}
 		users = append(users, u)
@@ -327,6 +333,18 @@ func DisableUserTOTP(d *sql.DB, id int) error {
 	return err
 }
 
+// GetRequire2FA возвращает младшую роль, для которой 2FA обязательна. Пусто — ни для кого.
+func GetRequire2FA(d *sql.DB) (string, error) {
+	var role string
+	err := d.QueryRow(`SELECT COALESCE((SELECT require_2fa FROM security_settings),'')`).Scan(&role)
+	return role, err
+}
+
+func SetRequire2FA(d *sql.DB, role string) error {
+	_, err := d.Exec(`INSERT INTO security_settings (id,require_2fa) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET require_2fa=$1`, role)
+	return err
+}
+
 func ReplaceRecoveryCodes(d *sql.DB, userID int, hashes []string) error {
 	tx, err := d.Begin()
 	if err != nil {
@@ -368,7 +386,7 @@ func GetUnusedRecoveryCodes(d *sql.DB, userID int) (map[int]string, error) {
 			out[id] = hash
 		}
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func UpdateUserLogin(d *sql.DB, username, ip string) error {

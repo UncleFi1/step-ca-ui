@@ -47,8 +47,8 @@ input:focus{outline:none;border-color:#4493f8}
         <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" autofocus {{if .Blocked}}disabled{{end}}>
       </div>
       <div class="form-group">
-        <label>Recovery code</label>
-        <input type="text" name="recovery_code" autocomplete="off" placeholder="если нет доступа к authenticator" {{if .Blocked}}disabled{{end}}>
+        <label>Или резервный код</label>
+        <input type="text" name="recovery_code" autocomplete="off" placeholder="если нет доступа к приложению" {{if .Blocked}}disabled{{end}}>
       </div>
       <button class="btn" type="submit" {{if .Blocked}}disabled{{end}}>Подтвердить &rarr;</button>
       <div style="margin-top:14px;text-align:center">
@@ -71,6 +71,15 @@ input:focus{outline:none;border-color:#4493f8}
     </form>
   </div>
 </div>
+<script>
+// Двойной щелчок отправил бы одноразовый код второй раз, и сервер бы его не принял.
+var sent = false;
+document.querySelector('form').addEventListener('submit', function (e) {
+  if (sent) e.preventDefault();
+  sent = true;
+});
+window.addEventListener('pageshow', function () { sent = false; });
+</script>
 </body>
 </html>
 {{end}}

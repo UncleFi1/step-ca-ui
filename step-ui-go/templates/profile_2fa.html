@@ -1,65 +1,58 @@
 {{define "content"}}
 <div class="security-hero">
   <div class="security-hero-main">
-    <div class="breadcrumb">account &middot; security</div>
+    <div class="breadcrumb">профиль &middot; безопасность</div>
     <h1>Двухфакторная защита</h1>
-    <p>TOTP-код из authenticator app добавляет второй фактор при входе в Step-CA UI.</p>
+    <p>{{if .U.MustEnable2FA}}Для вашей роли 2FA обязательна. Включите её, и откроются остальные разделы.{{else}}При входе, кроме пароля, понадобится код из приложения на телефоне.{{end}}</p>
   </div>
   <div class="security-state {{if .U.TOTPEnabled}}enabled{{else}}disabled{{end}}">
     <span class="security-state-dot"></span>
     <div>
       <strong>{{if .U.TOTPEnabled}}Защита включена{{else}}Защита выключена{{end}}</strong>
-      <span>{{if .U.TOTPEnabled}}При входе потребуется одноразовый код{{else}}Аккаунт защищён только паролем{{end}}</span>
+      <span>{{if .U.TOTPEnabled}}Резервных кодов осталось: {{.RecoveryLeft}} из {{.RecoveryTotal}}{{else}}Аккаунт защищён только паролем{{end}}</span>
     </div>
   </div>
 </div>
-
 
 {{if .RecoveryCodes}}
 <div class="card security-card highlight">
-  <div class="card-header"><h3>Recovery codes</h3></div>
+  <div class="card-header"><h3>Резервные коды</h3></div>
   <div class="card-body">
-    <p class="security-copy">Сохраните эти коды сейчас. После ухода со страницы они больше не будут показаны.</p>
+    <p class="security-copy">Сохраните их сейчас, больше они не покажутся. Каждый код один раз заменит код из приложения, если телефона не будет под рукой.</p>
     <div class="recovery-grid">
       {{range .RecoveryCodes}}<code>{{.}}</code>{{end}}
     </div>
-    <a href="/profile" class="btn primary">Готово</a>
-  </div>
-</div>
-{{end}}
-
-{{if .U.TOTPEnabled}}
-<div class="security-grid">
-  <div class="card security-card">
-    <div class="card-header"><h3>Текущая защита</h3></div>
-    <div class="card-body">
-      <div class="security-check">
-        <div class="security-check-icon">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-        </div>
-        <div>
-          <strong>TOTP активен</strong>
-          <span>Следующий вход потребует пароль и одноразовый код.</span>
-        </div>
-      </div>
+    <div class="recovery-actions">
+      <button type="button" class="btn btn-ghost" id="copyCodes">Скопировать</button>
+      <a href="/profile" class="btn primary">Готово</a>
     </div>
   </div>
-
+</div>
+<script>
+document.getElementById('copyCodes').addEventListener('click', function () {
+  var button = this;
+  var codes = Array.from(document.querySelectorAll('.recovery-grid code'), function (c) { return c.textContent; });
+  navigator.clipboard.writeText(codes.join('\n')).then(function () { button.textContent = 'Скопировано'; });
+});
+</script>
+{{else if .U.TOTPEnabled}}
+<div class="security-grid even">
+  <div class="card security-card">
+    <div class="card-header"><h3>Новые резервные коды</h3></div>
+    <div class="card-body">
+      <p class="security-copy">Прежние коды сразу перестанут действовать.</p>
+      <form method="POST" action="/profile/2fa/recovery">
+        {{template "confirm2fa" .}}
+        <button class="btn primary" type="submit">Получить новые коды</button>
+      </form>
+    </div>
+  </div>
   <div class="card security-card">
     <div class="card-header"><h3>Отключить 2FA</h3></div>
     <div class="card-body">
+      <p class="security-copy">Нужно и при смене телефона: отключите и настройте заново.</p>
       <form method="POST" action="/profile/2fa/disable">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <div class="form-row">
-          <div>
-            <label>Текущий пароль</label>
-            <input type="password" name="current_password" required autocomplete="current-password">
-          </div>
-          <div>
-            <label>TOTP код</label>
-            <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" required>
-          </div>
-        </div>
+        {{template "confirm2fa" .}}
         <button class="btn btn-danger" type="submit">Отключить 2FA</button>
       </form>
     </div>
@@ -67,26 +60,30 @@
 </div>
 {{else}}
 <div class="card security-card">
-  <div class="card-header"><h3>Подключить приложение-аутентификатор</h3></div>
+  <div class="card-header"><h3>Подключить приложение</h3></div>
   <div class="card-body">
     {{if .U.TOTPPendingSecret}}
       <div class="totp-setup-grid">
         <div class="totp-qr">
-          <img src="/profile/2fa/qr" width="220" height="220" alt="TOTP QR">
+          <img src="/profile/2fa/qr" width="220" height="220" alt="QR-код для приложения">
         </div>
         <div class="totp-confirm">
-          <div class="security-copy">Отсканируйте QR-код в authenticator app или добавьте secret вручную.</div>
+          <p class="security-copy">Отсканируйте QR-код в приложении или введите ключ вручную. Затем введите код, который оно покажет.</p>
           <div class="form-full">
-            <label>Manual secret</label>
+            <label>Ключ для ручного ввода</label>
             <input type="text" value="{{.U.TOTPPendingSecret}}" readonly>
           </div>
           <form method="POST" action="/profile/2fa/confirm">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             <div class="form-full">
-              <label>6-значный код</label>
-              <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" required autofocus>
+              <label>Код из приложения</label>
+              <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required autofocus>
             </div>
             <button class="btn primary" type="submit">Включить 2FA</button>
+          </form>
+          <form method="POST" action="/profile/2fa/start" style="margin-top:10px">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <button class="btn btn-ghost btn-sm" type="submit">Создать другой QR-код</button>
           </form>
         </div>
       </div>
@@ -96,8 +93,8 @@
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 5v6c0 5 3.5 9 8 11 4.5-2 8-6 8-11V5l-8-3Z"/><path d="M9 12l2 2 4-5"/></svg>
         </div>
         <div>
-          <strong>Приложение-аутентификатор</strong>
-          <p>Будет создан TOTP secret для Google Authenticator, Microsoft Authenticator, 1Password, Bitwarden или совместимого приложения.</p>
+          <strong>Понадобится приложение для кодов</strong>
+          <p>Например, Google Authenticator, Microsoft Authenticator, 1Password или Bitwarden.</p>
         </div>
       </div>
       <form method="POST" action="/profile/2fa/start">
@@ -108,7 +105,21 @@
   </div>
 </div>
 {{end}}
+{{if not (or .U.MustEnable2FA .RecoveryCodes)}}
 <div class="page-actions">
   <a href="/profile" class="btn btn-ghost">Вернуться в профиль</a>
+</div>
+{{end}}
+{{end}}
+
+{{define "confirm2fa"}}
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<div class="form-full">
+  <label>Текущий пароль</label>
+  <input type="password" name="current_password" required autocomplete="current-password">
+</div>
+<div class="form-full">
+  <label>Код из приложения или резервный код</label>
+  <input type="text" name="code" autocomplete="one-time-code" required>
 </div>
 {{end}}

@@ -209,15 +209,9 @@ func readUpdateState(dir string) (auto bool, last *LastUpdate) {
 	raw, _ := os.ReadFile(filepath.Join(dir, "auto"))
 	auto = strings.TrimSpace(string(raw)) == "on"
 
-	raw, err := os.ReadFile(filepath.Join(dir, "last"))
+	fields, err := readKeyValues(filepath.Join(dir, "last"))
 	if err != nil {
 		return auto, nil
-	}
-	fields := map[string]string{}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if key, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-			fields[key] = value
-		}
 	}
 	at, err := time.Parse(time.RFC3339, fields["at"])
 	if err != nil || fields["result"] == "" {
@@ -226,4 +220,19 @@ func readUpdateState(dir string) (auto bool, last *LastUpdate) {
 	return auto, &LastUpdate{
 		Result: fields["result"], Version: fields["version"], From: fields["from"], Reason: fields["reason"], At: at,
 	}
+}
+
+// readKeyValues читает файл из строк "ключ=значение", которые пишут скрипты на сервере.
+func readKeyValues(path string) (map[string]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	fields := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if key, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			fields[key] = value
+		}
+	}
+	return fields, nil
 }

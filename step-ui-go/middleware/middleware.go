@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/sessions"
@@ -14,11 +15,20 @@ import (
 
 const SessionTimeout = 8 * time.Hour
 
-// PasswordKey — ключ сессии, под которым лежит security.PasswordFingerprint.
+// PasswordKey — ключ сессии, под которым лежит SessionMark.
 const PasswordKey = "pw"
+
+// SessionMark — отпечаток пароля и 2FA. После их смены он другой, и открытые раньше
+// сессии перестают действовать.
+func SessionMark(u *models.User) string {
+	return security.PasswordFingerprint(u.PasswordHash + u.TOTPSecret)
+}
 
 // ChangePasswordPath — единственная страница, доступная с выданным паролем.
 const ChangePasswordPath = "/change-password"
+
+// TwoFAPath — настройка 2FA. Только она доступна, пока обязательная 2FA не включена.
+const TwoFAPath = "/profile/2fa"
 
 // SecurityHeaders добавляет security HTTP заголовки.
 func SecurityHeaders(enableHSTS bool) func(http.Handler) http.Handler {
@@ -83,8 +93,8 @@ func RequireLogin(store *sessions.CookieStore, lookup UserLookup) func(http.Hand
 				http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			if user == nil || !user.IsActive || sess.Values[PasswordKey] != security.PasswordFingerprint(user.PasswordHash) {
-				log.Printf("session terminated: uid=%d is blocked, deleted or has a new password, remote=%s", id, r.RemoteAddr)
+			if user == nil || !user.IsActive || sess.Values[PasswordKey] != SessionMark(user) {
+				log.Printf("session terminated: uid=%d is blocked, deleted or has a new password or 2FA, remote=%s", id, r.RemoteAddr)
 				sess.Values = map[interface{}]interface{}{}
 				sess.Save(r, w)
 				http.Redirect(w, r, "/login", http.StatusFound)
@@ -98,6 +108,10 @@ func RequireLogin(store *sessions.CookieStore, lookup UserLookup) func(http.Hand
 				http.Redirect(w, r, ChangePasswordPath, http.StatusSeeOther)
 				return
 			}
+			if user.MustEnable2FA && !user.MustChangePassword && r.URL.Path != TwoFAPath && !strings.HasPrefix(r.URL.Path, TwoFAPath+"/") {
+				http.Redirect(w, r, TwoFAPath, http.StatusSeeOther)
+				return
+			}
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -105,7 +119,6 @@ func RequireLogin(store *sessions.CookieStore, lookup UserLookup) func(http.Hand
 
 // RequireRole проверяет роль пользователя (viewer=1, manager=2, admin=3)
 func RequireRole(minRole string, store *sessions.CookieStore) func(http.Handler) http.Handler {
-	roleLevel := map[string]int{"viewer": 1, "manager": 2, "admin": 3}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sess, err := store.Get(r, "step-ui")
@@ -117,7 +130,7 @@ func RequireRole(minRole string, store *sessions.CookieStore) func(http.Handler)
 				return
 			}
 			role, _ := sess.Values["role"].(string)
-			if roleLevel[role] < roleLevel[minRole] {
+			if models.RoleLevel[role] < models.RoleLevel[minRole] {
 				http.Error(w, "403 Forbidden", http.StatusForbidden)
 				return
 			}

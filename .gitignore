@@ -16,6 +16,7 @@ step-ui-go/*.exe
 *.sql.gz
 backups/
 update-state/
+web-terminal/
 
 # SSL сертификаты (генерируются автоматически)
 step-ui-go/ssl/

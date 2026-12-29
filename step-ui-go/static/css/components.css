@@ -126,6 +126,7 @@ select option{background:var(--card)}
 .security-state span:not(.security-state-dot){display:block;color:var(--muted);font-size:11px;margin-top:2px}
 
 .security-grid{display:grid;grid-template-columns:1fr 1.4fr;gap:14px}
+.security-grid.even{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
 
 .security-card{overflow:hidden}
 
@@ -153,6 +154,7 @@ select option{background:var(--card)}
 
 .recovery-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin:14px 0}
 
+.recovery-actions{display:flex;flex-wrap:wrap;gap:8px}
 .recovery-grid code{display:block;padding:10px;border:1px solid var(--border);border-radius:6px;text-align:center;background:var(--bg)}
 
 @media (max-width: 760px){

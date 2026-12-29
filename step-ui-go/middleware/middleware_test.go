@@ -161,3 +161,39 @@ func TestIssuedPasswordOpensOnlyChangePage(t *testing.T) {
 		t.Fatalf("own password must open everything: %d", w.Code)
 	}
 }
+
+func TestRequired2FAOpensOnlyItsSetup(t *testing.T) {
+	user := models.User{Role: "admin", IsActive: true, PasswordHash: "hash", MustEnable2FA: true}
+	visit := func(path string) (int, string) {
+		store := sessions.NewCookieStore([]byte("0123456789abcdef0123456789abcdef"))
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		sess, _ := store.Get(r, "step-ui")
+		sess.Values["user_id"], sess.Values[PasswordKey] = 7, SessionMark(&models.User{PasswordHash: "hash"})
+		w := httptest.NewRecorder()
+		RequireLogin(store, func(int) (*models.User, error) { u := user; return &u, nil })(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusTeapot)
+		})).ServeHTTP(w, r)
+		return w.Code, w.Header().Get("Location")
+	}
+	for path, want := range map[string]string{
+		"/": TwoFAPath, "/api/status": TwoFAPath, "/profile": TwoFAPath, "/profile/2fax": TwoFAPath, ChangePasswordPath: TwoFAPath,
+		TwoFAPath: "", TwoFAPath + "/qr": "", TwoFAPath + "/confirm": "",
+	} {
+		if code, to := visit(path); to != want || (want == "") != (code == http.StatusTeapot) {
+			t.Errorf("%s: %d to %q, want %q", path, code, to, want)
+		}
+	}
+	// Сначала свой пароль, потом 2FA: иначе страницы отправляли бы друг к другу по кругу.
+	user.MustChangePassword = true
+	if code, _ := visit(ChangePasswordPath); code != http.StatusTeapot {
+		t.Errorf("password page is closed: %d", code)
+	}
+	if _, to := visit(TwoFAPath); to != ChangePasswordPath {
+		t.Errorf("2FA before the own password: %q", to)
+	}
+	// Новая 2FA закрывает сессии, открытые без неё.
+	user = models.User{Role: "admin", IsActive: true, PasswordHash: "hash", TOTPEnabled: true, TOTPSecret: "SECRET"}
+	if _, to := visit("/"); to != "/login" {
+		t.Errorf("old session survives new 2FA: %q", to)
+	}
+}
