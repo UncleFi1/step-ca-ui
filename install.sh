@@ -8,6 +8,9 @@
 #   update   — backup + optional git checkout + rebuild and restart
 #   backup   — export project files, .env, PostgreSQL dump and Docker volumes
 #
+# --version v1.2.3        — version to update to, without asking
+# --auto-update on|off    — nightly updates, see auto-update.sh
+#
 # Output is quiet by default. Full logs go to /var/log/step-ca-ui-install.log
 # or /tmp/step-ca-ui-install-<ts>.log if /var/log is not writable.
 # ──────────────────────────────────────────────────────────────────────────────
@@ -17,6 +20,9 @@ VERBOSE=0
 LANG_CHOICE=""
 MODE=""
 ASSUME_YES=0
+TARGET_VERSION=""
+AUTO_UPDATE=""
+RESUME=0 # код уже новый, продолжаем обновление его установщиком
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -29,9 +35,19 @@ while [[ $# -gt 0 ]]; do
     --install) MODE="install"; shift ;;
     --update) MODE="update"; shift ;;
     --backup) MODE="backup"; shift ;;
+    --version) TARGET_VERSION="${2:-}"; shift 2 ;;
+    --version=*) TARGET_VERSION="${1#*=}"; shift ;;
+    --auto-update) AUTO_UPDATE="${2:-}"; shift 2 ;;
+    --auto-update=*) AUTO_UPDATE="${1#*=}"; shift ;;
+    --resume) RESUME=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+case "$AUTO_UPDATE" in
+  ""|on|off) ;;
+  *) echo "--auto-update: on or off" >&2; exit 2 ;;
+esac
 
 if [[ -t 1 ]]; then
   C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
@@ -184,6 +200,10 @@ t() {
     en:old_data) echo "Data of a previous installation exists and new passwords will not match it. To keep the data run ./install.sh --mode update. To start over remove it first: docker compose down -v. Found volume" ;;
     ru:git_failed) echo "не удалось перейти на версию" ;;
     en:git_failed) echo "cannot switch to version" ;;
+    ru:auto_update) echo "Обновляться самостоятельно каждую ночь (с бэкапом и возвратом прежней версии при сбое)" ;;
+    en:auto_update) echo "Update automatically every night (with a backup and a rollback on failure)" ;;
+    ru:auto_update_failed) echo "Не удалось настроить автообновление. Повторите: sudo bash ./auto-update.sh --enable" ;;
+    en:auto_update_failed) echo "Cannot set up automatic updates. Try again: sudo bash ./auto-update.sh --enable" ;;
     ru:update_done) echo "Обновление завершено" ;;
     en:update_done) echo "Update completed" ;;
     ru:install_done) echo "Установка завершена" ;;
@@ -192,12 +212,12 @@ t() {
   esac
 }
 
-LOG_FILE=/var/log/step-ca-ui-install.log
+LOG_FILE="${INSTALL_LOG:-/var/log/step-ca-ui-install.log}"
 if ! touch "$LOG_FILE" 2>/dev/null; then
   LOG_FILE="/tmp/step-ca-ui-install-$(date +%s).log"
   touch "$LOG_FILE"
 fi
-: > "$LOG_FILE"
+if [[ "$RESUME" != "1" ]]; then : > "$LOG_FILE"; fi
 chmod 600 "$LOG_FILE" 2>/dev/null || true
 
 run() {
@@ -265,7 +285,7 @@ confirm() {
   [[ "${reply^^}" =~ ^Y(ES)?$ || "${reply^^}" =~ ^Д(А)?$ ]]
 }
 
-cat <<BANNER
+if [[ "$RESUME" != "1" ]]; then cat <<BANNER
 
    ┌─────────────────────────────────────────────────┐
    │                                                 │
@@ -275,6 +295,7 @@ cat <<BANNER
    └─────────────────────────────────────────────────┘
 
 BANNER
+fi
 
 _log "=== install.sh started at $(date -Is) ==="
 _log "Log file: $LOG_FILE"
@@ -695,6 +716,7 @@ EOF
   start_containers
 
   wait_all_services "$url" || healthy=false
+  if $healthy; then setup_auto_update; fi
   final_report "$url" "install" "$healthy" "$admin_password"
 }
 
@@ -825,7 +847,7 @@ git_update_if_requested() {
     _log "No .git directory, skipping git update"
     return 0
   fi
-  if ! confirm "$(t update_git)" "Y"; then
+  if [[ -z "$TARGET_VERSION" ]] && ! confirm "$(t update_git)" "Y"; then
     return 0
   fi
   if [[ -n "$(git status --porcelain)" ]]; then
@@ -833,11 +855,17 @@ git_update_if_requested() {
     # Отказ — это «оставить код как есть», а не ошибка обновления.
     confirm "$(t continue)" "N" || return 0
   fi
-  run git fetch --tags origin
   local latest target
-  latest="$(git tag --list 'v*' --sort=-version:refname | sed -n 1p)"
-  [[ -n "$latest" ]] || latest="main"
-  target="$(ask "$(t target_version)" "$latest")"
+  if [[ -n "$TARGET_VERSION" ]]; then
+    target="$TARGET_VERSION"
+    # auto-update.sh уже скачал нужный тег.
+    git rev-parse -q --verify "refs/tags/$target" >/dev/null || run git fetch --tags origin
+  else
+    run git fetch --tags origin
+    latest="$(git tag --list 'v*' --sort=-version:refname | sed -n 1p)"
+    [[ -n "$latest" ]] || latest="main"
+    target="$(ask "$(t target_version)" "$latest")"
+  fi
   run git checkout "$target" || die "$(t git_failed) $target"
   # Для ветки одного checkout мало: он оставляет старую локальную копию.
   if git show-ref --verify --quiet "refs/heads/$target" && git show-ref --verify --quiet "refs/remotes/origin/$target"; then
@@ -845,12 +873,57 @@ git_update_if_requested() {
   fi
 }
 
+git_head() { git rev-parse HEAD 2>/dev/null || true; }
+
+# Новые файлы должен запускать их собственный установщик: этот не знает, что в новой
+# версии добавилось. $1 — коммит до обновления кода.
+continue_with_new_installer() {
+  [[ "$1" != "$(git_head)" ]] || return 0
+  grep -q -- '--resume)' install.sh || return 0
+  local args=(--mode update --resume --lang "$LANG_CHOICE")
+  if [[ "$ASSUME_YES" == "1" ]]; then args+=(--yes); fi
+  if [[ "$VERBOSE" == "1" ]]; then args+=(--verbose); fi
+  if [[ -n "$AUTO_UPDATE" ]]; then args+=(--auto-update "$AUTO_UPDATE"); fi
+  _log "Continue with the installer of the new version"
+  INSTALL_LOG="$LOG_FILE" exec "$BASH" ./install.sh "${args[@]}"
+}
+
+# Предлагаем один раз: ответ хранится в update-state/auto. Включённое настраиваем
+# заново, чтобы расписание тоже обновлялось.
+setup_auto_update() {
+  [[ -f auto-update.sh ]] || return 0
+  local saved root="" choice="$AUTO_UPDATE"
+  saved="$(cat update-state/auto 2>/dev/null || true)"
+  if [[ -z "$choice" ]]; then
+    if [[ "$saved" == "on" ]]; then
+      choice=on
+    elif [[ -n "$saved" || "$ASSUME_YES" == "1" || ! -t 0 || ! -d .git ]] || ! command -v systemctl >/dev/null 2>&1; then
+      return 0
+    elif confirm "$(t auto_update)" "Y"; then
+      choice=on
+    else
+      choice=off
+    fi
+  fi
+  [[ $EUID -eq 0 ]] || root=sudo
+  if [[ "$choice" == "on" ]]; then
+    run $root bash ./auto-update.sh --enable --lang "$LANG_CHOICE" || say_warn "$(t auto_update_failed)"
+  else
+    run $root bash ./auto-update.sh --disable --lang "$LANG_CHOICE" || true
+  fi
+}
+
 update_mode() {
   [[ -f .env ]] || die "$(t update_requires_env)"
-  backup_update update
+  if [[ "$RESUME" != "1" ]]; then
+    local head
+    backup_update update
+    head="$(git_head)"
+    git_update_if_requested
+    continue_with_new_installer "$head"
+  fi
   ensure_update_env
   sync_ca_password_from_existing
-  git_update_if_requested
 
   build_images
   choose_privileges
@@ -862,6 +935,13 @@ update_mode() {
   ui_port="$(get_env_value UI_HTTPS_PORT)"; [[ -n "$ui_port" ]] || ui_port="443"
   url="$(app_url "$host_ip" "$ui_port")"
   wait_all_services "$url" || healthy=false
+  if $healthy; then
+    setup_auto_update
+    # Всё работает: откатывать прерванное автообновление больше не нужно.
+    if [[ -f update-state/pending ]]; then
+      if [[ $EUID -eq 0 ]]; then rm -f update-state/pending; else sudo rm -f update-state/pending; fi
+    fi
+  fi
   final_report "$url" "update" "$healthy"
 }
 

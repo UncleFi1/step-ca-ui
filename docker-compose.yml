@@ -71,6 +71,7 @@ services:
       - step-ui-uploads:/opt/step-ui/uploads
       - step-ui-le-certs:/opt/step-ui/le-certs
       - step-ca-data:/home/step:ro
+      - ./update-state:/opt/step-ui/update-state:ro   # итоги auto-update.sh для админ-панели
     environment:
       TZ: "${TZ:-UTC}"
       DATABASE_URL: "postgres://stepui:${POSTGRES_PASSWORD:?is not set in .env, run ./install.sh --mode update}@postgres:5432/stepui?sslmode=disable"
@@ -85,6 +86,8 @@ services:
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
       PUBLIC_URL:    "${PUBLIC_URL:-}"
       UI_HTTPS_PORT: "${UI_HTTPS_PORT:-443}"
+      UPDATE_CHECK:  "${UPDATE_CHECK:-true}"
+      UPDATE_REPO:   "${UPDATE_REPO:-UncleFi1/step-ca-ui}"
       STEP_CA_IMAGE:  "${STEP_CA_IMAGE:-smallstep/step-ca:0.30.2}"
       HOST_IP:       "${HOST_IP:-127.0.0.1}"
       PORT:          "8443"

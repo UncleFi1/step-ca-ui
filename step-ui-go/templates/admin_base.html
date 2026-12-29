@@ -140,6 +140,28 @@
       <span>Защищённая зона администратора. Критичные действия фиксируются в журнале.</span>
     </div>
 
+    {{with .Update}}{{if .Newer}}
+    <section class="admin-update{{if .Problem}} failed{{end}}" aria-label="Новая версия">
+      <div class="admin-update-title">
+        <strong>Вышла версия {{.Latest}}</strong>
+        <span>Установлена {{.Current}}</span>
+        <a href="{{.URL}}" target="_blank" rel="noopener">Что нового</a>
+      </div>
+      {{if .Problem}}
+      <p>{{if eq .Last.Result "failed"}}Поставить её не получилось, возвращена версия {{.Last.From}}{{else if eq .Last.Result "broken"}}Поставить её не получилось, прежняя версия тоже не запустилась{{else}}Автоматическая установка отложена{{end}}: {{.Problem}}. Когда исправите причину, выполните на сервере в папке проекта:</p>
+      <code>sudo bash ./auto-update.sh --now</code>
+      {{else if .Major}}
+      <p>Это крупное обновление, автоматически оно не ставится. Прочитайте, что изменилось, и выполните на сервере в папке проекта:</p>
+      <code>sudo ./install.sh --mode update</code>
+      {{else if .Auto}}
+      <p>Установится автоматически ближайшей ночью. Перед этим будет сделан бэкап.</p>
+      {{else}}
+      <p>Чтобы обновиться, выполните на сервере в папке проекта:</p>
+      <code>sudo ./install.sh --mode update</code>
+      {{end}}
+    </section>
+    {{end}}{{end}}
+
     {{range .Msgs}}
     <div class="alert {{if eq .Type "ok"}}alert-ok{{else}}alert-err{{end}}">{{.Text}}</div>
     {{end}}

@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/sessions"
@@ -20,7 +21,7 @@ var StartedAt time.Time
 
 // Версионирование — переопределяется через ldflags при сборке
 var (
-	Version   = "1.7.1"
+	Version   = "1.8.0"
 	BuildDate = "2026-12-29"
 	GitCommit = "unknown"
 )
@@ -36,11 +37,16 @@ type Handler struct {
 	cfg   *config.Config
 	store *sessions.CookieStore
 	tmpls map[string]*template.Template
+
+	updates *updateChecker // nil — проверка новых версий выключена
 }
 
 func New(db *sql.DB, cfg *config.Config, store *sessions.CookieStore) *Handler {
 	h := &Handler{db: db, cfg: cfg, store: store, tmpls: make(map[string]*template.Template)}
 	h.loadTemplates()
+	if cfg.UpdateCheck {
+		h.updates = newUpdateChecker(cfg.UpdateRepo)
+	}
 	return h
 }
 
@@ -259,12 +265,16 @@ func (h *Handler) requireCSRF(w http.ResponseWriter, r *http.Request, redirectTo
 }
 
 func (h *Handler) base(w http.ResponseWriter, r *http.Request, activePage string) map[string]interface{} {
-	return map[string]interface{}{
+	data := map[string]interface{}{
 		"Session":    h.sessionInfo(r),
 		"Msgs":       h.popFlash(w, r),
 		"ActivePage": activePage,
 		"CSRFToken":  h.csrf(w, r),
 	}
+	if strings.HasPrefix(activePage, "admin") {
+		data["Update"] = h.updateStatus()
+	}
+	return data
 }
 
 func (h *Handler) render(w http.ResponseWriter, page string, data map[string]interface{}) {

@@ -7,8 +7,8 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Made with Go](https://img.shields.io/badge/Made%20with-Go%201.22-00ADD8.svg)](https://go.dev)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](https://docs.docker.com/compose/)
-[![Current version](https://img.shields.io/badge/version-v1.7.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.1)
-[![Latest release](https://img.shields.io/badge/release-v1.7.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
+[![Current version](https://img.shields.io/badge/version-v1.8.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.8.0)
+[![Latest release](https://img.shields.io/badge/release-v1.8.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
 
 🇬🇧 **English** · [🇷🇺 Русский](README.ru.md)
 
@@ -20,11 +20,12 @@
 
 ## Current Release
 
-**Latest stable:** [v1.7.1](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.1)
+**Latest stable:** [v1.8.0](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.8.0)
 
-**This release fixes security issues, please update.** If you use Let's Encrypt, first read "How do I update to a new version?" in the [FAQ](#faq): it tells how to keep those certificates.
+**Version 1.7.1 fixed security issues: if yours is older, please update.** If you use Let's Encrypt, first read "How do I update to a new version?" in the [FAQ](#faq): it tells how to keep those certificates.
 
 Highlights:
+- the admin panel tells about a new version, and the server can install it by itself at night with a backup and a rollback on failure
 - own password is required right after the first login, with stricter password rules
 - certificate revocation works, and a CRL address is written to every new certificate
 - containers no longer run as privileged, the default PostgreSQL password is gone
@@ -59,6 +60,7 @@ Highlights:
 - 🔐 **TOTP 2FA** — authenticator app enrollment, QR code login challenge and recovery codes *(new in v1.6.0)*
 - 🔁 **Password recovery** — SMTP reset links with TTL, rate limit, audit trail and neutral public responses *(updated in v1.6.3)*
 - 🖥️ **Restricted admin console** — allowlisted diagnostics inside the UI container with audit logging *(new in v1.7.0)*
+- 🔄 **Updates** — a notice about a new version in the admin panel and automatic nightly installation with a backup and a rollback on failure *(new in v1.8.0)*
 
 ## Quick Start
 
@@ -183,6 +185,7 @@ SESSION_SECURE=true                # secure session cookie over HTTPS
 ENABLE_HSTS=false                  # enable only when using a trusted TLS certificate
 TRUSTED_PROXIES=                   # IPs or CIDRs of your reverse proxy, if any
 PUBLIC_URL=                        # address used in e-mails, default https://HOST_IP:UI_HTTPS_PORT
+UPDATE_CHECK=true                  # ask api.github.com about new versions for the admin panel notice
 POSTGRES_PASSWORD=<generated>      # database password, change it with rotate-db-password.sh
 TZ=UTC                             # container timezone
 STEPCA_DEFAULT_TLS_CERT_DURATION=8760h
@@ -318,6 +321,30 @@ sudo docker cp ./le-certs-old/. step-ui:/opt/step-ui/le-certs/
 ```
 </details>
 
+<details>
+<summary><b>How do I turn on automatic updates?</b></summary>
+
+The installer offers it. To turn it on later:
+```bash
+sudo bash ./auto-update.sh --enable --lang en
+```
+Every night between 3:30 and 4:30 the server checks the latest release on GitHub. If it is newer, the script makes a backup, builds the new version and restarts the containers: the UI is down for up to a minute. If the new version does not start, the previous one is restored and the admin panel shows the reason. The script does not try that version again until you run it yourself:
+```bash
+sudo bash ./auto-update.sh --now --lang en
+```
+To see the state or turn it off:
+```bash
+sudo bash ./auto-update.sh --status --lang en
+sudo bash ./auto-update.sh --disable --lang en
+```
+- The project must be installed with `git clone`, its files must be unchanged, and the server needs systemd.
+- Versions with another first number (1.x → 2.x) are never installed automatically, you only get a notice.
+- The three latest automatic backups `backups/auto-*` are kept; the script does not touch other backups.
+- Log: `journalctl -u step-ca-ui-update`.
+
+> Automatic updates mean trusting the repository: whoever can publish a release there can run code on your CA server. If that is not acceptable, keep only the notice and update by hand.
+</details>
+
 ## Contributing
 
 Pull requests are welcome. For major changes, please open an issue first to discuss what you'd like to change.
@@ -342,6 +369,7 @@ When submitting:
 ├── .env.example               # configuration template
 ├── docker-compose.privileged.yml # fallback for Docker inside LXC
 ├── install.sh                 # one-shot installer
+├── auto-update.sh             # automatic updates
 ├── rotate-db-password.sh      # changes the PostgreSQL password
 ├── LICENSE                    # GPL-3.0
 ├── README.md                  # this file (English)

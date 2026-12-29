@@ -7,8 +7,8 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Made with Go](https://img.shields.io/badge/Made%20with-Go%201.22-00ADD8.svg)](https://go.dev)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](https://docs.docker.com/compose/)
-[![Current version](https://img.shields.io/badge/version-v1.7.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.1)
-[![Latest release](https://img.shields.io/badge/release-v1.7.1-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
+[![Current version](https://img.shields.io/badge/version-v1.8.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.8.0)
+[![Latest release](https://img.shields.io/badge/release-v1.8.0-success.svg)](https://github.com/UncleFi1/step-ca-ui/releases/latest)
 
 [🇬🇧 English](README.md) · 🇷🇺 **Русский**
 
@@ -20,11 +20,12 @@
 
 ## Текущий релиз
 
-**Последняя стабильная версия:** [v1.7.1](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.7.1)
+**Последняя стабильная версия:** [v1.8.0](https://github.com/UncleFi1/step-ca-ui/releases/tag/v1.8.0)
 
-**В этом релизе исправлены проблемы безопасности, обновитесь.** Если пользуетесь Let's Encrypt, сначала прочитайте в [FAQ](#faq) пункт «Как обновиться на новую версию?»: там сказано, как сохранить эти сертификаты.
+**В версии 1.7.1 исправлены проблемы безопасности: если ваша старше, обновитесь.** Если пользуетесь Let's Encrypt, сначала прочитайте в [FAQ](#faq) пункт «Как обновиться на новую версию?»: там сказано, как сохранить эти сертификаты.
 
 Главное:
+- админ-панель сообщает о новой версии, а сервер может сам поставить её ночью с бэкапом и возвратом прежней при сбое
 - свой пароль обязателен сразу после первого входа, правила для паролей строже
 - отзыв сертификатов работает, адрес списка отзыва (CRL) записывается в каждый новый сертификат
 - контейнеры больше не работают в режиме privileged, пароля PostgreSQL по умолчанию больше нет
@@ -59,6 +60,7 @@
 - 🔐 **TOTP 2FA** — подключение authenticator app, QR-код, проверка при входе и recovery-коды *(новинка v1.6.0)*
 - 🔁 **Восстановление пароля** — SMTP-ссылки сброса с TTL, rate limit, audit trail и нейтральными публичными ответами *(обновлено в v1.6.3)*
 - 🖥️ **Ограниченная admin-консоль** — allowlist diagnostics внутри UI-контейнера с audit logging *(новинка v1.7.0)*
+- 🔄 **Обновления** — уведомление о новой версии в админ-панели и автоматическая установка ночью с бэкапом и возвратом прежней версии при сбое *(новинка v1.8.0)*
 
 ## Быстрый старт
 
@@ -184,6 +186,7 @@ SESSION_SECURE=true                # secure cookie сессии для HTTPS
 ENABLE_HSTS=false                  # включайте только с доверенным TLS-сертификатом
 TRUSTED_PROXIES=                   # IP или подсети вашего reverse proxy, если он есть
 PUBLIC_URL=                        # адрес для ссылок в письмах, по умолчанию https://HOST_IP:UI_HTTPS_PORT
+UPDATE_CHECK=true                  # узнавать у api.github.com о новых версиях для уведомления в админ-панели
 POSTGRES_PASSWORD=<сгенерировано>  # пароль базы, меняется через rotate-db-password.sh
 TZ=UTC                             # часовой пояс контейнеров
 STEPCA_DEFAULT_TLS_CERT_DURATION=8760h
@@ -319,6 +322,30 @@ sudo docker cp ./le-certs-old/. step-ui:/opt/step-ui/le-certs/
 ```
 </details>
 
+<details>
+<summary><b>Как включить автоматическое обновление?</b></summary>
+
+Установщик предложит это сам. Включить позже:
+```bash
+sudo bash ./auto-update.sh --enable
+```
+Каждую ночь между 3:30 и 4:30 сервер проверяет последний релиз на GitHub. Если он новее, скрипт делает бэкап, собирает новую версию и перезапускает контейнеры: интерфейс недоступен до минуты. Если новая версия не запустилась, возвращается прежняя, а в админ-панели появляется причина. Эту версию скрипт больше не пробует, пока вы не запустите его сами:
+```bash
+sudo bash ./auto-update.sh --now
+```
+Посмотреть состояние и выключить:
+```bash
+sudo bash ./auto-update.sh --status
+sudo bash ./auto-update.sh --disable
+```
+- Проект должен быть установлен через `git clone`, файлы в его папке не изменены, на сервере нужен systemd.
+- Версии с другой первой цифрой (1.x → 2.x) сами не ставятся, о них только приходит уведомление.
+- Хранятся три последних автоматических бэкапа `backups/auto-*`, остальные бэкапы скрипт не трогает.
+- Журнал: `journalctl -u step-ca-ui-update`.
+
+> Автообновление означает доверие к репозиторию: тот, кто может выпустить в нём релиз, может запустить код на вашем сервере с CA. Если для вас это неприемлемо, оставьте только уведомление и обновляйтесь вручную.
+</details>
+
 ## Участие в разработке
 
 Pull request'ы приветствуются. Для крупных изменений сначала откройте issue, чтобы обсудить.
@@ -343,6 +370,7 @@ go run .  # нужны запущенные postgres + step-ca
 ├── .env.example               # шаблон конфигурации
 ├── docker-compose.privileged.yml # запасной режим для Docker внутри LXC
 ├── install.sh                 # установщик в одну команду
+├── auto-update.sh             # автоматическое обновление
 ├── rotate-db-password.sh      # смена пароля PostgreSQL
 ├── LICENSE                    # GPL-3.0
 ├── README.md                  # английская версия

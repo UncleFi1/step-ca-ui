@@ -152,6 +152,7 @@ func main() {
 	// ─── Let's Encrypt auto-renewer ──────────────────────────────────────────
 	le.StartRenewer(conn)
 	h.StartNotificationWorker()
+	h.StartUpdateChecker()
 
 	// ─── Router ──────────────────────────────────────────────────────────────
 	r := chi.NewRouter()

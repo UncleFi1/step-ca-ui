@@ -26,11 +26,14 @@ type Config struct {
 	// Адрес, по которому пользователи открывают UI, без "/" в конце. Из него
 	// собираются ссылки в письмах.
 	PublicURL string
-	Port      int
-	CertsDir  string
-	UploadDir string
-	SSLCert   string
-	SSLKey    string
+	// Спрашивать ли GitHub о новых версиях и в каком репозитории.
+	UpdateCheck bool
+	UpdateRepo  string
+	Port        int
+	CertsDir    string
+	UploadDir   string
+	SSLCert     string
+	SSLKey      string
 }
 
 func Load() *Config {
@@ -47,6 +50,8 @@ func Load() *Config {
 		EnableHSTS:     getEnvBool("ENABLE_HSTS", false),
 		TrustedProxies: getEnv("TRUSTED_PROXIES", ""),
 		PublicURL:      publicURL(os.Getenv("PUBLIC_URL"), os.Getenv("HOST_IP"), os.Getenv("UI_HTTPS_PORT")),
+		UpdateCheck:    getEnvBool("UPDATE_CHECK", true),
+		UpdateRepo:     getEnv("UPDATE_REPO", "UncleFi1/step-ca-ui"),
 		Port:           port,
 		CertsDir:       "/opt/step-ui/certs",
 		UploadDir:      "/opt/step-ui/uploads",

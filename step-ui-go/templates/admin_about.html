@@ -27,6 +27,35 @@
   </div>
 </div>
 
+{{with .Update}}
+<div class="card">
+  <div class="card-header"><strong>Обновления</strong></div>
+  <div class="card-body">
+    <table class="tbl admin-kv-table">
+      <tbody>
+        <tr><td><strong>Последняя версия</strong></td><td>
+          {{if not .Enabled}}Проверка выключена: <code>UPDATE_CHECK=false</code>
+          {{else if .Latest}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Latest}}</a>{{if not .Newer}} · установлена{{end}}
+          {{else if .CheckFailed}}GitHub не ответил, проверка повторится через полчаса
+          {{else}}Ещё не проверялась{{end}}
+        </td></tr>
+        {{if .CheckedAt}}<tr><td><strong>Проверено</strong></td><td>{{fmtTime .CheckedAt}}{{if .CheckFailed}} · последняя попытка не удалась{{end}}</td></tr>{{end}}
+        <tr><td><strong>Автообновление</strong></td><td>
+          {{if .Auto}}Включено, ставится ночью. Выключить на сервере: <code>sudo bash ./auto-update.sh --disable</code>
+          {{else}}Выключено. Включить на сервере: <code>sudo bash ./auto-update.sh --enable</code>{{end}}
+        </td></tr>
+        {{with .Last}}<tr><td><strong>Последняя установка</strong></td><td>
+          {{fmtLog .At}} ·
+          {{if eq .Result "ok"}}<span class="badge ok">{{.From}} → {{.Version}}</span>
+          {{else if eq .Result "blocked"}}<span class="badge warn">{{.Version}} отложена</span>
+          {{else}}<span class="badge danger">{{.Version}} не установилась</span>{{end}}
+        </td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+{{end}}
+
 <div class="card">
   <div class="card-header"><strong>Конфигурация</strong></div>
   <div class="card-body">

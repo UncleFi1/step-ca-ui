@@ -255,6 +255,51 @@ body.admin-mode * { box-sizing: border-box; }
   font-weight: 600;
 }
 
+.admin-kv-table a {
+  color: var(--accent);
+}
+
+.admin-update {
+  margin-bottom: 18px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--admin-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.admin-update.failed {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--admin-border));
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.admin-update-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+}
+
+.admin-update-title strong {
+  font-size: 15px;
+}
+
+.admin-update-title a {
+  color: var(--accent);
+}
+
+.admin-update p {
+  margin: 6px 0 0;
+}
+
+.admin-update code {
+  display: inline-block;
+  margin-top: 8px;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
 .admin-page-header {
   margin-bottom: 16px;
 }

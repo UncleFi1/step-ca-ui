@@ -15,6 +15,7 @@ step-ui-go/*.exe
 *.sqlite
 *.sql.gz
 backups/
+update-state/
 
 # SSL сертификаты (генерируются автоматически)
 step-ui-go/ssl/
