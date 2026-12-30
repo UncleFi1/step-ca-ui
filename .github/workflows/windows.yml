@@ -43,6 +43,8 @@ jobs:
 
           # The same as in a domain: a DNS suffix, a policy that wants signed downloads, full logging.
           foreach ($n in 'Domain', 'NV Domain') { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' $n 'stepca.test' }
+          # A new suffix without a restart: Windows would refuse the machine a session to itself.
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' DisableLoopbackCheck 1 -Type DWord
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
           New-Item -Force $policy, "$policy\ScriptBlockLogging", "$policy\ModuleLogging\ModuleNames" | Out-Null
           Set-ItemProperty $policy EnableScripts 1
