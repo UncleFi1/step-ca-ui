@@ -339,12 +339,21 @@ func TestWindowsReal(t *testing.T) {
 	var secrets []string
 	var last winState
 
+	// Установка не должна мешать удалённому управлению машиной.
+	reach := func(t *testing.T) string {
+		return w.ps(t, `
+foreach ($c in 'localhost', $env:COMPUTERNAME) { try { "$c $(Invoke-Command -ComputerName $c { 'reached' } -ErrorAction Stop)" } catch { "$c $($_.Exception.Message)" } }`)
+	}
 	if !t.Run("install", func(t *testing.T) {
+		before := reach(t)
 		code := w.list(t, base...)
 		secrets = append(secrets, code.Secret)
 		w.setup(t, code, commands[1][1])
 		last = w.state(t)
 		last.log(t)
+		if after := reach(t); after != before || !strings.Contains(before, "reached") {
+			t.Errorf("WinRM before: %s\nafter: %s", before, after)
+		}
 		w.healthy(t, last)
 		for _, want := range []string{"Root " + thumbprint(root.cert.Raw), "CA " + thumbprint(w.ca.cert.Raw)} {
 			if !slices.Contains(last.Stores, want) {
