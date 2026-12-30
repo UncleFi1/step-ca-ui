@@ -66,9 +66,11 @@ else
   C_RESET=''; C_BOLD=''; C_DIM=''; C_RED=''; C_GREEN=''; C_YELLOW=''; C_BLUE=''; C_CYAN=''
 fi
 
+# В локали C bash не меняет регистр кириллицы, поэтому русские ответы здесь и
+# ниже перечислены во всех написаниях.
 normalize_lang() {
   case "${1,,}" in
-    ru|rus|russian|рус|русский) echo "ru" ;;
+    ru|rus|russian|рус|Рус|РУС|русский|Русский|РУССКИЙ) echo "ru" ;;
     en|eng|english) echo "en" ;;
     *) echo "" ;;
   esac
@@ -80,11 +82,15 @@ if [[ -z "$LANG_CHOICE" ]]; then
     printf "%s\n" "Select language / Выберите язык:"
     printf "  ${C_BOLD}1${C_RESET}) Русский\n"
     printf "  ${C_BOLD}2${C_RESET}) English\n"
-    read -r -p "$(printf "${C_CYAN}?${C_RESET} Language [1]: ")" lang_reply
-    case "${lang_reply:-1}" in
-      2|en|EN) LANG_CHOICE="en" ;;
-      *) LANG_CHOICE="ru" ;;
-    esac
+    while [[ -z "$LANG_CHOICE" ]]; do
+      read -r -p "$(printf "${C_CYAN}?${C_RESET} Language [1]: ")" lang_reply
+      case "${lang_reply:-1}" in
+        1) LANG_CHOICE="ru" ;;
+        2) LANG_CHOICE="en" ;;
+        *) LANG_CHOICE="$(normalize_lang "$lang_reply")" ;;
+      esac
+      [[ -n "$LANG_CHOICE" ]] || printf "  ${C_YELLOW}⚠${C_RESET} 1 — Русский, 2 — English\n"
+    done
   else
     LANG_CHOICE="ru"
   fi
@@ -300,8 +306,10 @@ confirm() {
   [[ "$ASSUME_YES" == "1" ]] && return 0
   local hint="[y/N]"; [[ "${default^^}" == "Y" ]] && hint="[Y/n]"
   read -r -p "$(printf "${C_CYAN}?${C_RESET} %s ${C_DIM}%s${C_RESET}: " "$prompt" "$hint")" reply
-  reply="${reply:-$default}"
-  [[ "${reply^^}" =~ ^Y(ES)?$ || "${reply^^}" =~ ^Д(А)?$ ]]
+  case "${reply:-$default}" in
+    [Yy]|[Yy][Ee][Ss]|д|Д|да|Да|дА|ДА) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 if [[ "$RESUME" != "1" ]]; then cat <<BANNER
@@ -415,12 +423,15 @@ choose_mode() {
       printf "  ${C_BOLD}2${C_RESET}) %s\n" "$(t mode_update)"
       printf "  ${C_BOLD}3${C_RESET}) %s\n" "$(t mode_backup)"
       local mode_reply
-      mode_reply="$(ask "$(t mode_prompt)" "$([[ "$default_mode" == "update" ]] && echo 2 || echo 1)")"
-      case "$mode_reply" in
-        2|update|Update|обновление|Обновление) MODE="update" ;;
-        3|backup|Backup|бэкап|Бэкап) MODE="backup" ;;
-        *) MODE="install" ;;
-      esac
+      while true; do
+        mode_reply="$(ask "$(t mode_prompt)" "$([[ "$default_mode" == "update" ]] && echo 2 || echo 1)")"
+        case "${mode_reply,,}" in
+          1|install|установка|Установка|УСТАНОВКА) MODE="install"; break ;;
+          2|update|обновление|Обновление|ОБНОВЛЕНИЕ) MODE="update"; break ;;
+          3|backup|бэкап|Бэкап|БЭКАП) MODE="backup"; break ;;
+        esac
+        printf "  ${C_YELLOW}⚠${C_RESET} %s: '%s'.\n" "$(t invalid_choice)" "$mode_reply"
+      done
     fi
   fi
   _log "Mode: $MODE"

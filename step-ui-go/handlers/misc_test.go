@@ -5,6 +5,8 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -19,6 +21,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/pquerna/otp/totp"
 	appdb "step-ui/db"
+	"step-ui/le"
 	"step-ui/models"
 )
 
@@ -218,6 +221,72 @@ func TestWebhookErrorHidesItsURL(t *testing.T) {
 	}
 	if !s.db.saw("INSERT INTO notification_log") || s.db.saw("|"+webhookSecret) {
 		t.Fatal("failed delivery is not logged correctly")
+	}
+}
+
+// Об автоматическом обновлении никто не узнает со страницы, поэтому уведомление
+// о его неудаче важнее, чем о неудаче ручного.
+func TestFailedAutoRenewalSendsWebhook(t *testing.T) {
+	for name, tc := range map[string]struct{ enabled, free, want bool }{
+		"failed renewal":          {enabled: true, free: true, want: true},
+		"failure notices are off": {enabled: false, free: true},
+		"already started by hand": {enabled: true, free: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := make(chan notificationPayload, 5)
+			hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				var p notificationPayload
+				if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+					t.Errorf("webhook body: %v", err)
+				}
+				got <- p
+			}))
+			defer hook.Close()
+			s := newStand(t)
+			s.db.row = func(q string) []driver.Value {
+				row := pageRow(q)
+				switch {
+				case strings.Contains(q, "FROM le_certificates"):
+					row[1] = "bad_domain" // отказ ещё до обращения к Let's Encrypt
+				case strings.Contains(q, "FROM notification_settings"):
+					row[2], row[5] = hook.URL, tc.enabled
+				}
+				return row
+			}
+			s.db.affected = func(q string) int64 {
+				if !tc.free && strings.Contains(q, "IS DISTINCT FROM 'pending'") {
+					return 0
+				}
+				return 1
+			}
+			le.RunRenewal(s.h.db, s.h.processLE)
+			s.db.mu.Lock()
+			first := s.db.queries[0]
+			s.db.mu.Unlock()
+			if !strings.Contains(first, "WHERE status='pending' AND updated_at <") {
+				t.Errorf("stuck certificates are not released first: %s", first)
+			}
+			if s.db.saw("SET status=$1,last_error=$2") != tc.free {
+				t.Errorf("failure is saved in the database: %t, want %t", !tc.free, tc.free)
+			}
+			wait := 5 * time.Second
+			if !tc.want {
+				wait = 300 * time.Millisecond
+			}
+			select {
+			case p := <-got:
+				if !tc.want {
+					t.Fatalf("unexpected notification: %+v", p)
+				}
+				if p.Type != "certificate.renew_failed" || p.Severity != "error" || p.Meta["domain"] != "bad_domain" {
+					t.Fatalf("notification: %+v", p)
+				}
+			case <-time.After(wait):
+				if tc.want {
+					t.Fatal("nobody is told that the renewal failed")
+				}
+			}
+		})
 	}
 }
 

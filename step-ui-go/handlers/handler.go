@@ -21,7 +21,7 @@ var StartedAt time.Time
 
 // Версионирование — переопределяется через ldflags при сборке
 var (
-	Version   = "1.9.1"
+	Version   = "1.9.2"
 	BuildDate = "2026-12-29"
 	GitCommit = "unknown"
 )

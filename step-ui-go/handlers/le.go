@@ -97,6 +97,10 @@ func (h *Handler) LEIssuePost(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/le", http.StatusFound)
 }
 
+// StartLERenewer включает автоматическое обновление. Оно идёт через processLE,
+// чтобы о неудаче приходило такое же уведомление, как при запуске вручную.
+func (h *Handler) StartLERenewer() { le.StartRenewer(h.db, h.processLE) }
+
 func (h *Handler) processLE(cert *models.LECertificate, action string) {
 	if err := le.Process(h.db, cert, action); err != nil {
 		h.notifyAsync("", "certificate."+action+"_failed", "error",

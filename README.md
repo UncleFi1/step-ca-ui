@@ -68,7 +68,7 @@ All versions are on the [releases page](https://github.com/UncleFi1/step-ca-ui/r
 - **Updates.** The admin panel tells about a new version. If you wish, the server installs it at night, makes a backup first and returns the previous version if the new one does not start.
 - **Backup** of the database, the CA and the certificates from the admin panel or the command line.
 - **CA integrity check.** Whether step-ca responds, the root/intermediate chain, certificate lifetimes, the password, the revocation list.
-- **Webhook notifications.** Failed issue or revocation, an IP address blocked after wrong passwords, certificates of your CA that expire soon.
+- **Webhook notifications.** Failed issue, renewal or revocation, an IP address blocked after wrong passwords, certificates of your CA that expire soon.
 
 ## Quick Start
 
@@ -393,7 +393,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```bash
 sudo ./install.sh --mode update --lang en
 ```
-The script makes a backup, switches to the release you choose (the latest by default) and restarts the containers. Data stays in Docker volumes, the database is updated at startup. To choose a version without a question, add `--version v1.9.1` (if version 1.8.0 or newer is already installed). Read the [release notes](https://github.com/UncleFi1/step-ca-ui/releases) first.
+The script makes a backup, switches to the release you choose (the latest by default) and restarts the containers. Data stays in Docker volumes, the database is updated at startup. To choose a version without a question, add `--version v1.9.2` (if version 1.8.0 or newer is already installed). Read the [release notes](https://github.com/UncleFi1/step-ca-ui/releases) first.
 
 If the new version does not start, this mode only reports it. The previous version is returned by itself only during an [automatic update](#faq).
 

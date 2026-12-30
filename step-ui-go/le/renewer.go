@@ -2,6 +2,7 @@ package le
 
 import (
 	"database/sql"
+	"fmt"
 	"log"
 	"time"
 
@@ -9,20 +10,27 @@ import (
 	"step-ui/models"
 )
 
+// ProcessFunc обновляет один сертификат, который уже помечен как выполняющийся.
+type ProcessFunc func(cert *models.LECertificate, action string)
+
 // StartRenewer запускает фоновую горутину которая проверяет сертификаты каждые 24 часа
-func StartRenewer(db *sql.DB) {
+func StartRenewer(db *sql.DB, process ProcessFunc) {
 	go func() {
 		log.Println("[LE] Auto-renewer started (checks every 24h)")
 		// Первая проверка через 5 минут после старта
 		time.Sleep(5 * time.Minute)
 		for {
-			runRenewal(db)
+			RunRenewal(db, process)
 			time.Sleep(24 * time.Hour)
 		}
 	}()
 }
 
-func runRenewal(db *sql.DB) {
+// RunRenewal обновляет сертификаты, которым осталось меньше 30 дней.
+func RunRenewal(db *sql.DB, process ProcessFunc) {
+	if err := appdb.ResetStuckLECerts(db); err != nil {
+		log.Printf("[LE] Stuck certificates are not released: %v", err)
+	}
 	certs, err := appdb.GetLECertsForRenewal(db)
 	if err != nil {
 		log.Printf("[LE] Renewal check error: %v", err)
@@ -39,7 +47,7 @@ func runRenewal(db *sql.DB) {
 			continue // его уже обновляют вручную
 		}
 		appdb.AddLELog(db, cert.Domain, "renew", "Начало автоматического обновления")
-		_ = Process(db, cert, "renew")
+		process(cert, "renew")
 	}
 }
 
@@ -47,6 +55,12 @@ func runRenewal(db *sql.DB) {
 // выполняющийся, и записывает итог в базу.
 func Process(db *sql.DB, cert *models.LECertificate, action string) error {
 	result, err := issueWithSettings(db, cert)
+	if err == nil {
+		err = appdb.UpdateLECertPaths(db, cert.ID, result.CertPath, result.KeyPath, result.IssuedAt, result.ExpiresAt)
+		if err != nil {
+			err = fmt.Errorf("сертификат получен, но не записан в базу: %w", err)
+		}
+	}
 	if err != nil {
 		log.Printf("[LE] %s %s failed: %v", action, cert.Domain, err)
 		appdb.AddLELog(db, cert.Domain, "error", err.Error())
@@ -55,14 +69,12 @@ func Process(db *sql.DB, cert *models.LECertificate, action string) error {
 		}
 		return err
 	}
-	if err := appdb.UpdateLECertPaths(db, cert.ID, result.CertPath, result.KeyPath, result.IssuedAt, result.ExpiresAt); err != nil {
-		log.Printf("[LE] %s is issued but not saved: %v", cert.Domain, err)
-		return err
-	}
 	appdb.AddLELog(db, cert.Domain, action, "Сертификат получен")
 	log.Printf("[LE] %s %s done", action, cert.Domain)
 	return nil
 }
+
+var issueCert = IssueCert // подменяется в тестах
 
 func issueWithSettings(db *sql.DB, cert *models.LECertificate) (*LEResult, error) {
 	settings, err := appdb.GetLESettings(db)
@@ -76,7 +88,7 @@ func issueWithSettings(db *sql.DB, cert *models.LECertificate) (*LEResult, error
 	if provider == "" {
 		provider = settings.Provider
 	}
-	return IssueCert(LEConfig{
+	return issueCert(LEConfig{
 		Email: email, Domain: cert.Domain, Provider: provider, CFToken: settings.CFToken,
 	})
 }

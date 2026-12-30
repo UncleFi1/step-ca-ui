@@ -111,6 +111,17 @@ func CreateLECert(d *sql.DB, domain, email, provider string, autoRenew bool) (in
 	return id, err
 }
 
+// ResetStuckLECerts освобождает сертификаты, итог которых не записался, потому
+// что база была недоступна. Иначе они выпускались бы вечно, и ни обновить, ни
+// удалить их было бы нельзя. Выпуск идёт минуты, но по одному: 12 часов хватает
+// и на длинную очередь.
+func ResetStuckLECerts(d *sql.DB) error {
+	_, err := d.Exec(`UPDATE le_certificates SET status='error',
+		last_error='Последнее действие не завершено: база данных не ответила. Повторите его',updated_at=NOW()
+		WHERE status='pending' AND updated_at < NOW() - INTERVAL '12 hours'`)
+	return err
+}
+
 // StartLECert помечает сертификат как выполняющийся. false — его уже выпускают.
 func StartLECert(d *sql.DB, id int) (bool, error) {
 	res, err := d.Exec(`UPDATE le_certificates SET status='pending',last_error='',updated_at=NOW()

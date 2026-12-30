@@ -157,7 +157,7 @@ func main() {
 	h := handlers.New(conn, cfg, store)
 
 	// ─── Let's Encrypt auto-renewer ──────────────────────────────────────────
-	le.StartRenewer(conn)
+	h.StartLERenewer()
 	h.StartNotificationWorker()
 	h.StartUpdateChecker()
 
