@@ -421,33 +421,61 @@ Unregister-ScheduledTask -TaskName 'Step-CA UI' -Confirm:$false`+asUser+` {
 	})
 
 	t.Run("event log", func(t *testing.T) {
-		// Коды берём из файла: текст этой проверки Windows тоже запишет в журнал.
-		file := filepath.Join(t.TempDir(), "secrets.txt")
-		if err := os.WriteFile(file, []byte(strings.Join(secrets, " ")), 0o600); err != nil {
-			t.Fatal(err)
+		// Коды берём из файла: текст этой проверки Windows тоже запишет в журнал. Последний код передаём
+		// обычным параметром: он обязан найтись, иначе искали не там.
+		dir := t.TempDir()
+		control := security.GenerateToken()
+		for name, text := range map[string]string{"secrets.txt": strings.Join(append(secrets, control), " "), "control.txt": control, "control.ps1": "param($Secret)\n'done'"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		out := w.ps(t, `
-$secrets = [IO.File]::ReadAllText(`+psString(file)+`).Split(' ')
+$dir = `+psString(dir)+`
+foreach ($bytes in $false, $true) {
+    $value = if ($bytes) { ,(Get-Content "$dir\control.txt" -Encoding Byte) } else { Get-Content "$dir\control.txt" }
+    [void](Invoke-Command -ComputerName $env:COMPUTERNAME -FilePath "$dir\control.ps1" -ArgumentList (,$value))
+}
+$secrets = [IO.File]::ReadAllText("$dir\secrets.txt").Split(' ')
+$control = $secrets.Count - 1
+# Код могли записать и числами, причём не до конца: длинный список Windows обрывает.
+$signs = foreach ($s in $secrets) { ,@($s.Substring(0, 24), (([Text.Encoding]::ASCII.GetBytes($s.Substring(0, 24)) | ForEach-Object { "$_" }) -join ', ')) }
 $seen = @{}
+function Find-Secret([string]$Where, [string]$Text) {
+    for ($i = 0; $i -lt $signs.Count; $i++) {
+        for ($k = 0; $k -lt 2; $k++) {
+            if ($Text.Contains($signs[$i][$k])) { $seen["$Where $(if ($i -eq $control) { 'control' } else { 'SECRET' }) as $(('text', 'bytes')[$k])"] = 1 }
+        }
+    }
+}
 foreach ($log in 'Microsoft-Windows-PowerShell/Operational', 'Windows PowerShell') {
     foreach ($e in Get-WinEvent -LogName $log) {
         $text = ''
         foreach ($p in $e.Properties) { $text += [string]$p.Value + ' ' }
         if ($text -like '*function Install-StepClient*') { $seen["$($e.Id) script"] = 1 }
         if ($text -like '*ParameterBinding(Get-Content)*step-ca-code.txt*') { $seen["$($e.Id) command"] = 1 }
-        foreach ($s in $secrets) { if ($text -like "*$s*") { $seen["$($e.Id) SECRET"] = 1 } }
+        Find-Secret $e.Id $text
     }
 }
-($seen.Keys | Sort-Object) -join '; '`)
+$files = @(Get-ChildItem 'C:\Transcripts' -Recurse -File)
+foreach ($f in $files) {
+    $reader = New-Object IO.StreamReader([IO.File]::Open($f.FullName, 'Open', 'Read', 'ReadWrite, Delete'))
+    $text = $reader.ReadToEnd()
+    $reader.Close()
+    if ($text -like '*wsmprovhost*' -and $text -like '*Secret*System.Security.SecureString*') { $seen['transcript protected'] = 1 }
+    Find-Secret 'transcript' $text
+}
+"$(($seen.Keys | Sort-Object) -join '; '), transcripts: $($files.Count)"`)
 		t.Log(out)
-		if !strings.Contains(out, "4104 script") || !strings.Contains(out, "4103 command") {
-			t.Error("the log does not record scripts, the check proves nothing")
+		for _, want := range []string{"4104 script", "4103 command", "transcript control as text", "transcript control as bytes"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("no %q in the logs, the check proves nothing", want)
+			}
 		}
 		if strings.Contains(out, "SECRET") {
-			t.Error("the code is in the event log")
+			t.Error("the code is in the logs")
 		}
 	})
-
 	t.Run("install during the daily check", func(t *testing.T) {
 		code := w.list(t, base...)
 		w.ps(t, "Start-ScheduledTask -TaskName 'Step-CA UI'")

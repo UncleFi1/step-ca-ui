@@ -46,12 +46,14 @@ jobs:
           # A new suffix without a restart: Windows would refuse the machine a session to itself.
           Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' DisableLoopbackCheck 1 -Type DWord
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
-          New-Item -Force $policy, "$policy\ScriptBlockLogging", "$policy\ModuleLogging\ModuleNames" | Out-Null
+          New-Item -Force $policy, "$policy\ScriptBlockLogging", "$policy\ModuleLogging\ModuleNames", "$policy\Transcription" | Out-Null
           Set-ItemProperty $policy EnableScripts 1
           Set-ItemProperty $policy ExecutionPolicy 'RemoteSigned'
           Set-ItemProperty "$policy\ScriptBlockLogging" EnableScriptBlockLogging 1
           Set-ItemProperty "$policy\ModuleLogging" EnableModuleLogging 1
           Set-ItemProperty "$policy\ModuleLogging\ModuleNames" '*' '*'
+          Set-ItemProperty "$policy\Transcription" EnableTranscripting 1
+          Set-ItemProperty "$policy\Transcription" OutputDirectory 'C:\Transcripts'
           wevtutil sl Microsoft-Windows-PowerShell/Operational /ms:209715200
           Get-NetTCPConnection -State Listen | Where-Object { 80, 443, 3389, 5985 -contains $_.LocalPort } | Format-Table LocalAddress, LocalPort, OwningProcess
 

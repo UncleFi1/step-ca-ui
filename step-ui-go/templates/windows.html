@@ -16,7 +16,7 @@
       </li>
       <li>
         Откройте PowerShell в распакованной папке и запустите скрипт на машинах от имени администратора. Сразу на всех, если на них включено удалённое управление (WinRM), на серверах оно обычно включено:
-        <div class="win-cmd"><code>powershell.exe -ExecutionPolicy Bypass -Command "Unblock-File .\step-ca-windows.ps1; Invoke-Command -ComputerName {{range $i, $m := .Machines}}{{if $i}},{{end}}{{$m}}{{end}} -FilePath .\step-ca-windows.ps1 -ArgumentList (,(Get-Content .\step-ca-code.txt -Encoding Byte))"</code><button type="button" class="btn btn-ghost btn-sm" onclick="winCopy(this)">Скопировать</button></div>
+        <div class="win-cmd"><code>powershell.exe -ExecutionPolicy Bypass -Command "Unblock-File .\step-ca-windows.ps1; Invoke-Command -ComputerName {{range $i, $m := .Machines}}{{if $i}},{{end}}{{$m}}{{end}} -FilePath .\step-ca-windows.ps1 -ArgumentList ([Net.NetworkCredential]::new('', (Get-Content .\step-ca-code.txt -TotalCount 1)).SecurePassword)"</code><button type="button" class="btn btn-ghost btn-sm" onclick="winCopy(this)">Скопировать</button></div>
         Или на каждой машине отдельно, оба файла рядом:
         <div class="win-cmd"><code>powershell.exe -ExecutionPolicy Bypass -Command "Unblock-File .\step-ca-windows.ps1; .\step-ca-windows.ps1"</code><button type="button" class="btn btn-ghost btn-sm" onclick="winCopy(this)">Скопировать</button></div>
       </li>

@@ -12,8 +12,8 @@ if ($PSVersionTable.PSEdition -eq 'Core' -or $PSVersionTable.PSVersion -lt [vers
 if (-not $Secret -and $PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot '{{.CodeFile}}'))) {
     $Secret = Get-Content -LiteralPath (Join-Path $PSScriptRoot '{{.CodeFile}}') -TotalCount 1
 }
-# Команда со страницы передаёт содержимое файла байтами: строку Windows тоже записала бы в журнал.
-if ($Secret -and $Secret -isnot [string]) { $Secret = [Text.Encoding]::ASCII.GetString([byte[]]$Secret).Trim() }
+# Команда со страницы передаёт код защищённой строкой: обычную Windows записала бы в журнал сеанса.
+if ($Secret -is [Security.SecureString]) { $Secret = [Net.NetworkCredential]::new('', $Secret).Password.Trim() }
 if ($Secret -notmatch '^([0-9a-f]{2}){16,}$') {
     throw 'Нет кода доступа. Распакуйте архив целиком: файл {{.CodeFile}} должен лежать рядом со скриптом. Для Invoke-Command возьмите готовую команду на странице «Машины с Windows»'
 }
