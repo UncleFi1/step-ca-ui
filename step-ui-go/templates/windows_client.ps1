@@ -1,12 +1,13 @@
 # Step-CA UI: сертификат этой машины. Файл создан скриптом step-ca-windows.ps1.
 # Раз в день его запускает планировщик заданий от имени системы.
 $ErrorActionPreference = 'Stop'
-$StepDir = Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'Step-CA UI'
+$StepDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Step-CA UI'
 $StepName = 'Step-CA UI'
 $StepStore = 'LocalMachine'
 $StepContext = 2   # хранилище компьютера
 # Ключ доступен системе и администраторам, а на чтение ещё и службе удалённых рабочих столов.
-$StepKeyAccess = 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;NS)'
+# OW — владелец файла: без этой строки тот, кто запустил скрипт, мог бы вернуть себе доступ.
+$StepKeyAccess = 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;NS)(A;;RC;;;OW)'
 
 # Журнал нужен людям. Если он не записался, работу из-за этого не останавливаем.
 function Write-StepLog([string]$Text) {
@@ -262,7 +263,8 @@ function Set-StepRdp($New, [string[]]$Old) {
         Grant-StepKeyRead $New
         $worked = $false
         try { $worked = [bool](Get-StepRdpShown) } catch { }
-        Set-CimInstance -InputObject $rdp -Property @{ SSLCertificateSHA1Hash = $New.Thumbprint }
+        try { Set-CimInstance -InputObject $rdp -Property @{ SSLCertificateSHA1Hash = $New.Thumbprint } }
+        catch { throw "служба не приняла сертификат ($($_.Exception.Message.Trim()))" }
         if ($worked) {
             try {
                 for ($try = 1; -not (Get-StepRdpShown); $try++) {

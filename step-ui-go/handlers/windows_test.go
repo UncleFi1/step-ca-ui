@@ -1138,7 +1138,8 @@ const winStubs = `
 $script:certs = @{}
 function Assert-StepMachine {}
 function Get-StepMachineName { 'srv01.company.local' }
-function Protect-StepFolder { "protected, files: $(@(Get-ChildItem $StepDir -Filter *.ps1).Count)" }
+function Wait-StepTask { "waited, config: $(Test-Path "$StepDir\client.ps1")" }
+function New-StepFolder { [void](New-Item -ItemType Directory -Force $StepDir); "folder ready, scripts: $(@(Get-ChildItem $StepDir -Filter *.ps1).Count)" }
 function Register-StepTask { 'task registered' }
 function Add-StepCA($Certificate, $StoreName) { "$StoreName store: $($Certificate.Subject)" | Out-Host }
 function Set-StepServices($Settings, $New, $Old) { "services: rdp=$($Settings.rdp) iis=$($Settings.iisSite) names=$($Settings.names -join ',') old=$(@($Old).Count)" | Out-Host; return $script:trouble }
@@ -1214,7 +1215,7 @@ $e = $null; [void][Management.Automation.Language.Parser]::ParseInput($saved, [r
 	if m.Status != appdb.WinActive || m.LastError != "IIS: нет сайта" || !strings.Contains(m.OS, "Windows") {
 		t.Errorf("machine: %+v", m)
 	}
-	for _, want := range []string{"protected, files: 0", "task registered", "Root store: CN=root", "client.ps1 errors: 0", "files: client.ps1,config.json,log.txt", `"machine":`, "names=srv01.company.local,srv01,portal.company.local,192.168.1.20"} {
+	for _, want := range []string{"waited, config: False", "folder ready, scripts: 0", "task registered", "Root store: CN=root", "client.ps1 errors: 0", "files: client.ps1,config.json,log.txt", `"machine":`, "names=srv01.company.local,srv01,portal.company.local,192.168.1.20"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output has no %q", want)
 		}
@@ -1408,7 +1409,7 @@ function Grant-StepKeyRead {}
 function Start-Sleep {}
 function Remove-ItemProperty { $script:rdp.SSLCertificateSHA1Hash = $null }
 function Get-StepRdpSetting { return $script:rdp }
-function Set-CimInstance($InputObject, $Property) { $script:rdp.SSLCertificateSHA1Hash = $Property.SSLCertificateSHA1Hash }
+function Set-CimInstance($InputObject, $Property) { if ($script:refuse) { throw 'Invalid parameter ' }; $script:rdp.SSLCertificateSHA1Hash = $Property.SSLCertificateSHA1Hash }
 function Get-StepRdpShown { $a = $script:answers[0]; $script:answers = @($script:answers | Select-Object -Skip 1); if ($a -eq 'fail') { throw 'сбой TLS' }; return $a }
 function Test-Rdp($Title, $Type, $Hash, $Answers, $Want = $true) {
     $script:rdp = [pscustomobject]@{ SSLCertificateSHA1Hash = $Hash; SSLCertificateSHA1HashType = $Type }
@@ -1423,6 +1424,9 @@ Test-Rdp 'silent' 3 'OLD' @('OLD', '', '', '')
 Test-Rdp 'slow' 3 'OLD' @('OLD', '', $n, $n)
 Test-Rdp 'broken' 3 'OLD' @('OLD', 'fail')
 Test-Rdp 'off' 1 'AUTO' @('', '')
+$refuse = $true
+Test-Rdp 'refused' 3 'OLD' @('OLD')
+$refuse = $false
 Test-Rdp 'unticked' 3 'OLD' @('OLD', $n, $n) $false
 Test-Rdp 'never ticked' 3 'SOMEONE' @('SOMEONE') $false
 Test-Rdp 'bought' 3 $store.bought.Thumbprint @('X')
@@ -1467,6 +1471,7 @@ Test-Rdp 'bought' 3 $store.bought.Thumbprint @('X')
 		"rdp slow => new \r\n",
 		"rdp broken => OLD Удалённый рабочий стол: с новым сертификатом служба не ответила, возвращён прежний (сбой TLS)",
 		"rdp off => new \r\n",
+		"rdp refused => OLD Удалённый рабочий стол: служба не приняла сертификат (Invalid parameter)\r\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output has no %q", want)

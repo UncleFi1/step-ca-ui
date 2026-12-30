@@ -42,20 +42,35 @@ function Get-StepMachineName {
 # Файлы из этой папки выполняет система, поэтому менять их могут только она и администраторы. По
 # умолчанию Windows дала бы полный доступ и тому, кто запустил скрипт: программа, открытая им без
 # повышения прав, смогла бы подменить файл. OW — владелец файла, ему хватит чтения.
-function Protect-StepFolder {
+function New-StepFolder {
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;OW)', 'Access, Owner, Group')
-    [IO.Directory]::SetAccessControl($StepDir, $acl)
+    [void][IO.Directory]::CreateDirectory($StepDir, $acl)   # новая папка защищена с самого начала
+    [IO.Directory]::SetAccessControl($StepDir, $acl)        # а эта могла остаться от прошлого раза
 }
 
 function Register-StepTask {
     $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$StepDir\client.ps1`""
-    $trigger = New-ScheduledTaskTrigger -Daily -At '10:00' -RandomDelay (New-TimeSpan -Hours 4)
+    # С завтрашнего дня: пропущенный сегодня запуск Windows начала бы сразу, вместе с этим скриптом.
+    $trigger = New-ScheduledTaskTrigger -Daily -At (Get-Date '10:00').AddDays(1) -RandomDelay (New-TimeSpan -Hours 4)
     $system = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
     $options = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 30)
     [void](Register-ScheduledTask -TaskName $StepName -Description 'Проверяет и продлевает сертификат этой машины' `
         -Action $action -Trigger $trigger -Principal $system -Settings $options -Force)
+    # Иначе менять задание мог бы и тот, кто запустил скрипт, и тот, кто создал такое же раньше.
+    $service = New-Object -ComObject Schedule.Service
+    $service.Connect()
+    $service.GetFolder('\').GetTask($StepName).SetSecurityDescriptor('D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;OW)', 0)
+}
+
+# При повторной установке ежедневная проверка могла начаться прямо сейчас. Ждём её: вдвоём они
+# испортили бы друг другу настройки.
+function Wait-StepTask {
+    for ($i = 0; $i -lt 90; $i++) {
+        if ((Get-ScheduledTask -TaskName $StepName -ErrorAction SilentlyContinue).State -ne 'Running') { return }
+        Start-Sleep -Seconds 2
+    }
 }
 
 function Install-StepClient([string]$Secret) {
@@ -99,8 +114,8 @@ function Install-StepClient([string]$Secret) {
         throw $problem
     }
 
-    [void](New-Item -ItemType Directory -Force -Path $StepDir)
-    Protect-StepFolder
+    Wait-StepTask
+    New-StepFolder
     Set-Content -LiteralPath (Join-Path $StepDir 'client.ps1') -Encoding UTF8 -Value ($StepClient + @'
 
 try { Update-StepCertificate } catch { Write-StepLog "Ошибка: $($_.Exception.Message)"; exit 1 }

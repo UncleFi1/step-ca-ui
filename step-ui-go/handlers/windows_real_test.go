@@ -43,22 +43,24 @@ type realWin struct {
 
 // winState — что стоит на машине на самом деле.
 type winState struct {
-	Thumbprint string   `json:"thumbprint"`
-	Problem    string   `json:"problem"`
-	Export     string   `json:"export"`
-	KeyFile    string   `json:"keyFile"`
-	KeyOwner   string   `json:"keyOwner"`
-	KeyAccess  []string `json:"keyAccess"`
-	Mine       []string `json:"mine"`
-	Stores     []string `json:"stores"`
-	Requests   int      `json:"requests"`
-	Bindings   []string `json:"bindings"`
-	RDP        string   `json:"rdp"`
-	Task       string   `json:"task"`
-	TaskAccess string   `json:"taskAccess"`
-	Writers    []string `json:"writers"`
-	Owners     []string `json:"owners"`
-	Log        string   `json:"log"`
+	Thumbprint  string   `json:"thumbprint"`
+	Problem     string   `json:"problem"`
+	Export      string   `json:"export"`
+	KeyFile     string   `json:"keyFile"`
+	KeyOwner    string   `json:"keyOwner"`
+	KeyAccess   []string `json:"keyAccess"`
+	Mine        []string `json:"mine"`
+	Stores      []string `json:"stores"`
+	Requests    int      `json:"requests"`
+	Bindings    []string `json:"bindings"`
+	RDP         string   `json:"rdp"`
+	Task        string   `json:"task"`
+	TaskResult  int      `json:"taskResult"`
+	TaskAccess  string   `json:"taskAccess"`
+	TaskWriters []string `json:"taskWriters"`
+	Writers     []string `json:"writers"`
+	Owners      []string `json:"owners"`
+	Log         string   `json:"log"`
 }
 
 func (s winState) log(t *testing.T) {
@@ -77,6 +79,7 @@ $sid = [Security.Principal.SecurityIdentifier]
 $task = Get-ScheduledTask -TaskName 'Step-CA UI'
 $service = New-Object -ComObject Schedule.Service
 $service.Connect()
+$access = $service.GetFolder('\').GetTask('Step-CA UI').GetSecurityDescriptor(5)
 $files = @($dir) + @(Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.FullName })
 @{
     thumbprint = $config.thumbprint; problem = [string]$config.problem
@@ -89,7 +92,9 @@ $files = @($dir) + @(Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $
     bindings = @(Get-WebBinding -Protocol https | ForEach-Object { "$($_.bindingInformation)|$($_.sslFlags)|$($_.certificateHash)" })
     rdp = [string](Get-CimInstance -Namespace root\cimv2\TerminalServices -ClassName Win32_TSGeneralSetting -Filter "TerminalName='RDP-Tcp'").SSLCertificateSHA1Hash
     task = "$($task.Principal.UserId) $($task.State)"
-    taskAccess = $service.GetFolder('\').GetTask('Step-CA UI').GetSecurityDescriptor(5)
+    taskResult = $service.GetFolder('\').GetTask('Step-CA UI').LastTaskResult
+    taskAccess = $access
+    taskWriters = @((New-Object Security.AccessControl.RawSecurityDescriptor $access).DiscretionaryAcl | Where-Object { $_.AceType -eq 'AccessAllowed' -and ($_.AccessMask -band 0x500D0116) } | ForEach-Object { [string]$_.SecurityIdentifier } | Sort-Object -Unique)
     writers = @($files | ForEach-Object { (Get-Acl -LiteralPath $_).GetAccessRules($true, $true, $sid) } | Where-Object { $_.AccessControlType -eq 'Allow' -and ([int]$_.FileSystemRights -band 0x500D0116) } | ForEach-Object { [string]$_.IdentityReference } | Sort-Object -Unique)
     # Владелец меняет права на файл, если строки OWNER RIGHTS (S-1-3-4) в них нет.
     owners = @($files | ForEach-Object { $a = Get-Acl -LiteralPath $_; if (-not ($a.GetAccessRules($true, $true, $sid) | Where-Object { $_.IdentityReference -eq 'S-1-3-4' })) { [string]$a.GetOwner($sid) } } | Sort-Object -Unique)
@@ -182,16 +187,19 @@ func (w *realWin) daily(t *testing.T, result string) winState {
 	t.Helper()
 	started := time.Now()
 	out := w.ps(t, `
-$before = (Get-ScheduledTaskInfo -TaskName 'Step-CA UI').LastRunTime
+# Время запуска берём у самого планировщика: Get-ScheduledTaskInfo в Server 2022 путает секунды.
+$service = New-Object -ComObject Schedule.Service
+$service.Connect()
+$folder = $service.GetFolder('\')
+$before = $folder.GetTask('Step-CA UI').LastRunTime
 $start = Get-Date
-Start-ScheduledTask -TaskName 'Step-CA UI'
+[void]$folder.GetTask('Step-CA UI').Run($null)
 for ($i = 0; $i -lt 200; $i++) {
     Start-Sleep -Milliseconds 300
-    $info = Get-ScheduledTaskInfo -TaskName 'Step-CA UI'
-    $state = [string](Get-ScheduledTask -TaskName 'Step-CA UI').State
-    if ($info.LastRunTime -ne $before -and $info.LastTaskResult -ne 267009 -and $state -ne 'Running') { break }
+    $task = $folder.GetTask('Step-CA UI')
+    if ($task.LastRunTime -ne $before -and $task.State -eq 3) { break }
 }
-"$($info.LastTaskResult) before $($before.ToString('HH:mm:ss.fff')), started $($start.ToString('HH:mm:ss.fff')), ran $($info.LastRunTime.ToString('HH:mm:ss.fff')), now $((Get-Date).ToString('HH:mm:ss.fff')), $state, checks $i"`)
+"$($task.LastTaskResult) before $before, started $start, ran $($task.LastRunTime), now $(Get-Date), state $($task.State), checks $i"`)
 	s := w.state(t)
 	if took := time.Since(started); took > 20*time.Second {
 		t.Logf("slow: %s, %s\n%s", took, out, s.Log)
@@ -276,14 +284,25 @@ func (w *realWin) healthy(t *testing.T, s winState) {
 	if s.Export != "None" || s.Requests != 0 {
 		t.Errorf("key export policy %q, unfinished requests %d", s.Export, s.Requests)
 	}
-	if !slices.Equal(s.Writers, []string{"S-1-5-18", "S-1-5-32-544"}) || len(s.Owners) != 0 {
+	trusted := []string{"S-1-5-18", "S-1-5-32-544"}
+	if !slices.Equal(s.Writers, trusted) || len(s.Owners) != 0 {
 		t.Errorf("the script that runs as SYSTEM can be changed by %v and its owner %v", s.Writers, s.Owners)
 	}
+	if !slices.Equal(s.TaskWriters, trusted) || !strings.Contains(s.TaskAccess, ";;;OW)") {
+		t.Errorf("the task can be changed: %s", s.TaskAccess)
+	}
 	// Система, администраторы и служба удалённых рабочих столов, больше никто.
+	limited := slices.Contains(trusted, s.KeyOwner) // владелец может вернуть себе доступ, если его не ограничить
 	for _, rule := range s.KeyAccess {
-		if sid, _, _ := strings.Cut(rule, " "); sid != "S-1-5-18" && sid != "S-1-5-32-544" && sid != "S-1-5-20" {
+		sid, rights, _ := strings.Cut(rule, " ")
+		if sid == "S-1-3-4" && strings.HasPrefix(rights, "ReadPermissions") {
+			limited = true
+		} else if !slices.Contains(trusted, sid) && (sid != "S-1-5-20" || !strings.HasPrefix(rights, "Read")) {
 			t.Errorf("the key is open to %s", rule)
 		}
+	}
+	if !limited {
+		t.Errorf("the key belongs to %s: %v", s.KeyOwner, s.KeyAccess)
 	}
 }
 
@@ -314,7 +333,7 @@ func TestWindowsReal(t *testing.T) {
 	// с паролем: её создаёт сама проверка.
 	t.Setenv("STEPCHECK", "Aa1!"+security.GenerateToken()[:32])
 	login := "(New-Object Management.Automation.PSCredential stepcheck, (ConvertTo-SecureString $env:STEPCHECK -AsPlainText -Force))"
-	remote := regexp.MustCompile(`-ComputerName .* -FilePath`).ReplaceAllLiteralString(commands[0][1], "-ComputerName localhost -Credential "+login+" -FilePath")
+	remote := regexp.MustCompile(`-ComputerName .* -FilePath`).ReplaceAllLiteralString(commands[0][1], "-ComputerName $env:COMPUTERNAME -Credential "+login+" -FilePath")
 
 	base := []string{"www.stepca.test", "127.0.0.1", "::1"}
 	var secrets []string
@@ -335,8 +354,8 @@ func TestWindowsReal(t *testing.T) {
 		if slices.Contains(last.Stores, "Root "+thumbprint(w.ca.cert.Raw)) {
 			t.Error("the intermediate CA is among the roots")
 		}
-		if !strings.HasPrefix(last.Task, "SYSTEM ") {
-			t.Errorf("task runs as %q", last.Task)
+		if last.Task != "SYSTEM Ready" || last.TaskResult != 0x41303 { // ещё не запускалось
+			t.Errorf("task %q, result %#x: it must not start together with the installer", last.Task, last.TaskResult)
 		}
 
 		client := http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
@@ -354,11 +373,37 @@ func TestWindowsReal(t *testing.T) {
 	t.Run("install over WinRM", func(t *testing.T) {
 		code := w.list(t, base...)
 		secrets = append(secrets, code.Secret)
-		w.ps(t, `
-[void](New-LocalUser -Name stepcheck -Password (ConvertTo-SecureString $env:STEPCHECK -AsPlainText -Force))
-Add-LocalGroupMember -SID S-1-5-32-544 -Member stepcheck`)
+		// Обычный пользователь этой машины заранее занимает имя задания и открывает его для себя.
+		asUser := "\nInvoke-Command -ComputerName $env:COMPUTERNAME -Credential " + strings.Replace(login, "stepcheck", "stepuser", 1)
+		t.Log(w.ps(t, `
+$password = ConvertTo-SecureString $env:STEPCHECK -AsPlainText -Force
+foreach ($name in 'stepcheck', 'stepuser') { [void](New-LocalUser -Name $name -Password $password) }
+Add-LocalGroupMember -SID S-1-5-32-544 -Member stepcheck
+Add-LocalGroupMember -SID S-1-5-32-580 -Member stepuser
+Unregister-ScheduledTask -TaskName 'Step-CA UI' -Confirm:$false`+asUser+` {
+    $s = New-Object -ComObject Schedule.Service
+    try {
+        $s.Connect()
+        $task = $s.NewTask(0)
+        $task.Actions.Create(0).Path = 'cmd.exe'
+        $task.Principal.LogonType = 3
+        [void]$s.GetFolder('\').RegisterTaskDefinition('Step-CA UI', $task, 2, $null, $null, 3, 'D:(A;;FA;;;WD)')
+        "the name is taken: $($s.GetFolder('\').GetTask('Step-CA UI').GetSecurityDescriptor(5))"
+    } catch { "the name is not taken: $($_.Exception.Message)" }
+}`))
 		w.setup(t, code, remote)
 		s := w.state(t)
+		s.log(t)
+		out := w.ps(t, asUser+` {
+    $s = New-Object -ComObject Schedule.Service
+    try { $s.Connect(); $s.GetFolder('\').GetTask('Step-CA UI').Enabled = $false; 'TASK IS DISABLED' } catch { "disable: $($_.Exception.Message)" }
+    try { $s.GetFolder('\').DeleteTask('Step-CA UI', 0); 'TASK IS DELETED' } catch { "delete: $($_.Exception.Message)" }
+    try { [IO.File]::AppendAllText('C:\Program Files\Step-CA UI\client.ps1', '#'); 'CLIENT IS CHANGED' } catch { "write: $($_.Exception.Message)" }
+}`)
+		t.Log(out)
+		if strings.Contains(out, " IS ") {
+			t.Error("an ordinary user can stop or change the renewal")
+		}
 		w.healthy(t, s)
 		if s.Thumbprint == last.Thumbprint || !slices.Contains(s.Mine, last.Thumbprint) {
 			t.Errorf("was %s, now %s, in the store %v", last.Thumbprint, s.Thumbprint, s.Mine)
@@ -392,6 +437,18 @@ foreach ($log in 'Microsoft-Windows-PowerShell/Operational', 'Windows PowerShell
 		if strings.Contains(out, "SECRET") {
 			t.Error("the code is in the event log")
 		}
+	})
+
+	t.Run("install during the daily check", func(t *testing.T) {
+		code := w.list(t, base...)
+		w.ps(t, "Start-ScheduledTask -TaskName 'Step-CA UI'")
+		w.setup(t, code, commands[1][1])
+		s := w.daily(t, "0")
+		w.healthy(t, s)
+		if s.Thumbprint == last.Thumbprint {
+			t.Error("the certificate of the second installation is lost")
+		}
+		last = s
 	})
 
 	t.Run("daily check", func(t *testing.T) {
@@ -535,9 +592,22 @@ foreach ($mode in 'custom', 'default') {
         $what = if ($after -eq $before) { 'kept' } elseif ($after -eq $bad.Thumbprint) { 'new' } else { "BROKEN $after" }
         "$mode $kind => $what, type $((Get-StepRdpSetting).SSLCertificateSHA1HashType), $text ($access)"
     }
+    # Сертификат хороший, но служба будто бы не ответила: возвращать прежний должна настоящая команда.
+    $shown = ${function:Get-StepRdpShown}
+    $good = New-SelfSignedCertificate -DnsName `+psString(w.name)+` -CertStoreLocation Cert:\LocalMachine\My
+    Set-CimInstance -InputObject (Get-StepRdpSetting) -Property @{ SSLCertificateSHA1Hash = `+psString(last.Thumbprint)+` }
+    if ($mode -eq 'default') { Remove-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name SSLCertificateSHA1Hash }
+    $before = Get-StepRdpShown
+    $script:calls = 0
+    function Get-StepRdpShown { $script:calls++; if ($script:calls -eq 1) { return & $shown }; return '' }
+    $text = 'accepted'
+    try { [void](Set-StepRdp $good @()) } catch { $text = $_.Exception.Message }
+    ${function:Get-StepRdpShown} = $shown
+    "$mode silent => $(if ((Get-StepRdpShown) -eq $before) { 'kept' } else { 'BROKEN' }), type $((Get-StepRdpSetting).SSLCertificateSHA1HashType), $text"
 }`)
 		t.Log(out)
-		for _, want := range []string{"custom lost => kept, type 3, ", "default lost => kept, type 1, "} {
+		for _, want := range []string{"custom lost => kept, type 3, служба не приняла сертификат", "default lost => kept, type 1, служба не приняла сертификат",
+			"custom silent => kept, type 3, с новым сертификатом служба не ответила, возвращён прежний", "default silent => kept, type 1, с новым сертификатом служба не ответила, возвращён прежний"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("no %q", want)
 			}
