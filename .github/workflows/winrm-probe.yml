@@ -1,0 +1,55 @@
+name: WinRM probe
+
+# Temporary: finds out why a disposable machine refuses a remote session to itself.
+on:
+  push:
+    paths:
+      - .github/workflows/winrm-probe.yml
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Probe
+        shell: powershell
+        run: |
+          $test = "$env:RUNNER_TEMP\t.ps1"
+          Set-Content $test 'foreach ($c in "localhost", $env:COMPUTERNAME) { try { "$c $(Invoke-Command -ComputerName $c { "ok" } -ErrorAction Stop)" } catch { "$c $($_.Exception.Message)".Substring(0, 90) } }'
+          $lines = New-Object Collections.Generic.List[string]
+          function Test-New($Title) { $lines.Add("$Title => $((powershell.exe -NoProfile -ExecutionPolicy Bypass -File $test) -join '; ')") }
+          Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
+          Test-New 'clean'
+          Install-WindowsFeature Web-Server, Web-Scripting-Tools | Out-Null
+          Test-New 'IIS'
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
+          Start-Service TermService
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' LocalAccountTokenFilterPolicy 1
+          Test-New 'RDP'
+          foreach ($n in 'Domain', 'NV Domain') { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' $n 'stepca.test' }
+          Test-New 'suffix'
+          Restart-Service WinRM -Force
+          Test-New 'suffix, WinRM restarted'
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' DisableLoopbackCheck 1 -Type DWord
+          Test-New 'loopback check off'
+          Restart-Service WinRM -Force
+          Test-New 'loopback check off, WinRM restarted'
+          $lines
+          Write-Host ("::notice title=probe steps::" + ($lines -join '%0A'))
+          exit 0
+      - name: From bash
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          out=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$RUNNER_TEMP\\t.ps1" | tr -d '\r' | tr '\n' ';')
+          clean=$(env -u PSModulePath powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$RUNNER_TEMP\\t.ps1" | tr -d '\r' | tr '\n' ';')
+          echo "::notice title=probe bash::$out%0Awithout PSModulePath: $clean%0APSModulePath=$PSModulePath"
+      - name: From PowerShell again
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          Write-Host ("::notice title=probe powershell::" + ((powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\t.ps1") -join '; '))
+          exit 0
