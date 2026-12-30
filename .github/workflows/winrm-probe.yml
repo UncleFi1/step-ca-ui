@@ -25,36 +25,32 @@ jobs:
           $lines = New-Object Collections.Generic.List[string]
           function Say($x) { $script:lines.Add([string]$x) }
           function Try-Session($Title, [scriptblock]$Do) { try { Say "$Title => $(& $Do)" } catch { Say "$Title => FAIL $($_.Exception.Message -replace '\s+', ' ')" } }
-          Say "who $(whoami) session $((Get-Process -Id $PID).SessionId)"
-          function Show-Rights { secedit /export /areas USER_RIGHTS /cfg "$env:TEMP\r.inf" | Out-Null; Get-Content "$env:TEMP\r.inf" | Where-Object { $_ -match 'NetworkLogonRight' } | ForEach-Object { Say $_ } }
-          Show-Rights
-          Try-Session 'as is' { Invoke-Command -ComputerName localhost { whoami } -ErrorAction Stop }
           Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
-          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' LocalAccountTokenFilterPolicy 1
           $secret = ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
           New-LocalUser -Name stepcheck -Password $secret | Out-Null
           Add-LocalGroupMember -SID S-1-5-32-544 -Member stepcheck
-          auditpol /set /subcategory:'{0CCE9215-69AE-11D9-BED3-505054503030}' /failure:enable | Out-Null
-          Get-PSSessionConfiguration | ForEach-Object { Say "endpoint $($_.Name) enabled $($_.Enabled): $($_.Permission)" }
-          Say "RootSDDL $((Get-Item WSMan:\localhost\Service\RootSDDL).Value)"
-          foreach ($i in Get-ChildItem WSMan:\localhost\Service\Auth) { Say "auth $($i.Name) $($i.Value)" }
-          foreach ($i in Get-ChildItem WSMan:\localhost\Client | Where-Object Name -in 'TrustedHosts', 'AllowUnencrypted') { Say "client $($i.Name) '$($i.Value)'" }
-          foreach ($c in 'localhost', $env:COMPUTERNAME) {
-              Try-Session "$c implicit" { Invoke-Command -ComputerName $c { whoami } -ErrorAction Stop }
-              foreach ($u in 'stepcheck', "$env:COMPUTERNAME\stepcheck") {
-                  $cred = New-Object Management.Automation.PSCredential $u, $secret
-                  Try-Session "$c as $u" { Invoke-Command -ComputerName $c -Credential $cred { whoami } -ErrorAction Stop }
+          $cred = New-Object Management.Automation.PSCredential stepcheck, $secret
+          function Test-All($Title) {
+              foreach ($c in 'localhost', $env:COMPUTERNAME) {
+                  Try-Session "$Title, $c implicit" { Invoke-Command -ComputerName $c { whoami } -ErrorAction Stop }
+                  Try-Session "$Title, $c as stepcheck" { Invoke-Command -ComputerName $c -Credential $cred { whoami } -ErrorAction Stop }
               }
           }
-          Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625 } -MaxEvents 6 -ErrorAction SilentlyContinue | ForEach-Object { $p = $_.Properties; Say ("4625 user {0} status {1:x} sub {2:x} type {3} package {4}" -f $p[5].Value, $p[7].Value, $p[9].Value, $p[10].Value, $p[12].Value) }
-          Get-WinEvent -LogName 'Microsoft-Windows-WinRM/Operational' -MaxEvents 40 -ErrorAction SilentlyContinue | Where-Object LevelDisplayName -in 'Error', 'Warning' | Select-Object -First 8 | ForEach-Object { Say "winrm $($_.Id) $($_.Message -replace '\s+', ' ')" }
-          # A second try after giving the ordinary right to sign in over the network.
-          $inf = "[Unicode]`r`nUnicode=yes`r`n[Version]`r`nsignature=`"`$CHICAGO`$`"`r`nRevision=1`r`n[Privilege Rights]`r`nSeNetworkLogonRight = *S-1-1-0,*S-1-5-32-544,*S-1-5-32-545`r`nSeDenyNetworkLogonRight =`r`n"
-          Set-Content "$env:TEMP\n.inf" $inf -Encoding Unicode
-          secedit /configure /db "$env:TEMP\n.sdb" /cfg "$env:TEMP\n.inf" /areas USER_RIGHTS | Out-Null
-          Show-Rights
-          $cred = New-Object Management.Automation.PSCredential stepcheck, $secret
-          foreach ($c in 'localhost', $env:COMPUTERNAME) { Try-Session "$c with the right" { Invoke-Command -ComputerName $c -Credential $cred { whoami } -ErrorAction Stop } }
+          Test-All 'clean'
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
+          New-Item -Force $policy, "$policy\ScriptBlockLogging", "$policy\ModuleLogging\ModuleNames" | Out-Null
+          Set-ItemProperty $policy EnableScripts 1
+          Set-ItemProperty $policy ExecutionPolicy 'RemoteSigned'
+          Set-ItemProperty "$policy\ScriptBlockLogging" EnableScriptBlockLogging 1
+          Set-ItemProperty "$policy\ModuleLogging" EnableModuleLogging 1
+          Set-ItemProperty "$policy\ModuleLogging\ModuleNames" '*' '*'
+          Test-All 'policy'
+          foreach ($n in 'Domain', 'NV Domain') { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' $n 'stepca.test' }
+          Test-All 'suffix'
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' DisableLoopbackCheck 1 -Type DWord
+          Test-All 'suffix, loopback check off'
+          Restart-Service WinRM -Force
+          Test-All 'suffix, loopback check off, WinRM restarted'
           $text = $lines -join "`n"
           $text
           for ($k = 0; $k * 3800 -lt $text.Length; $k++) {
