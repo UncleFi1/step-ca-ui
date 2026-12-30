@@ -266,10 +266,13 @@ func (h *Handler) checkExpiringCertificates(ctx context.Context) {
 	}
 	now := time.Now()
 	limit := now.Add(time.Duration(settings.ExpiryDays) * 24 * time.Hour)
+	soon := func(t *time.Time) bool { return t != nil && !t.Before(now) && !t.After(limit) }
+	listed := map[string]bool{}
 	for _, c := range certs {
-		if c.ExpiresAt == nil || c.ExpiresAt.Before(now) || c.ExpiresAt.After(limit) {
+		if !soon(c.ExpiresAt) {
 			continue
 		}
+		listed[c.Serial] = true
 		eventKey := fmt.Sprintf("cert-expiry:%d:%s", c.ID, c.ExpiresAt.Format("2006-01-02"))
 		days := daysLeftVal(c.ExpiresAt)
 		err := h.sendNotification(ctx, eventKey, "certificate.expiring", "warn",
@@ -283,6 +286,34 @@ func (h *Handler) checkExpiringCertificates(ctx context.Context) {
 			})
 		if err != nil {
 			log.Printf("expiry notification for %s: %v", c.Name, err)
+		}
+	}
+	h.checkExpiringMachines(ctx, soon, listed)
+}
+
+// checkExpiringMachines: машина с Windows получила новый сертификат, но установить его не может.
+// В общем списке действующим считается новый, поэтому о том, что она работает со старым, здесь
+// узнаём от неё самой.
+func (h *Handler) checkExpiringMachines(ctx context.Context, soon func(*time.Time) bool, listed map[string]bool) {
+	machines, err := appdb.GetWinMachines(h.db)
+	if err != nil {
+		log.Printf("expiry check: %v", err)
+		return
+	}
+	for _, m := range machines {
+		if m.Status == appdb.WinBlocked || !soon(m.ExpiresAt) || listed[m.Serial] {
+			continue
+		}
+		// Отозвали намеренно, на странице сертификатов: продлевать его никто не собирался.
+		if c, err := appdb.GetCertBySerial(h.db, m.Serial); err == nil && c != nil && c.Status == appdb.CertRevoked {
+			continue
+		}
+		err := h.sendNotification(ctx, fmt.Sprintf("machine-expiry:%s:%s", m.ID, m.ExpiresAt.Format("2006-01-02")), "certificate.expiring", "warn",
+			"Certificate expires soon",
+			fmt.Sprintf("Сертификат машины %s истекает через %d дн., продлить его она не смогла. Причина на странице «Машины с Windows»", m.Name, daysLeftVal(m.ExpiresAt)),
+			map[string]string{"name": m.Name, "domain": m.Name, "expires": m.ExpiresAt.Format(time.RFC3339)})
+		if err != nil {
+			log.Printf("expiry notification for %s: %v", m.Name, err)
 		}
 	}
 }

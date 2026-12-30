@@ -567,7 +567,16 @@ func GetCerts(d *sql.DB, statusFilter string) ([]*models.Certificate, error) {
 		q += ` WHERE status=$1`
 		args = append(args, statusFilter)
 	}
-	q += ` ORDER BY expires_at ASC`
+	return queryCerts(d, q+` ORDER BY expires_at ASC`, args...)
+}
+
+// GetLiveCertsByPath находит все неотозванные сертификаты, что выпускались по этому пути, срок
+// которых ещё не вышел. Заменённые тоже: клиенты им верят.
+func GetLiveCertsByPath(d *sql.DB, certPath string) ([]*models.Certificate, error) {
+	return queryCerts(d, `SELECT `+certColumns+` FROM certificates WHERE cert_path=$1 AND status<>'revoked' AND expires_at>NOW()`, certPath)
+}
+
+func queryCerts(d *sql.DB, q string, args ...interface{}) ([]*models.Certificate, error) {
 	rows, err := d.Query(q, args...)
 	if err != nil {
 		return nil, err

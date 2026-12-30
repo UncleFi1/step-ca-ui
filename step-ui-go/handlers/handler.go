@@ -41,6 +41,7 @@ type Handler struct {
 	updates   *updateChecker // nil — проверка новых версий выключена
 	terminals terminals
 	codes     usedCodes
+	nonces    usedNonces
 }
 
 func New(db *sql.DB, cfg *config.Config, store *sessions.CookieStore) *Handler {
@@ -61,6 +62,7 @@ func (h *Handler) loadTemplates() {
 		"certificate_detail",
 		"issue",
 		"import",
+		"windows",
 		"provisioners",
 		"history",
 		"admin",

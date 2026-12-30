@@ -137,6 +137,9 @@ func main() {
 	if err := appdb.InitPasswordResetSchema(conn); err != nil {
 		log.Fatalf("Cannot init password reset schema: %v", err)
 	}
+	if err := appdb.InitWindowsSchema(conn); err != nil {
+		log.Fatalf("Cannot init Windows schema: %v", err)
+	}
 
 	// ─── Sessions ────────────────────────────────────────────────────────────
 	if replaced, err := cfg.EnsureSecretKey("/opt/step-ui/data"); replaced {
@@ -179,6 +182,12 @@ func main() {
 	r.Post("/reset-password", h.ResetPasswordPost)
 	r.Get("/logout", h.Logout)
 
+	// Машины с Windows. Входа здесь нет: каждый запрос подписан кодом или ключом машины.
+	r.Post("/api/windows/nonce", h.WindowsNonce)
+	r.Post("/api/windows/enroll", h.WindowsEnroll)
+	r.Post("/api/windows/renew", h.WindowsRenew)
+	r.Post("/api/windows/report", h.WindowsReport)
+
 	// Авторизованные маршруты
 	r.Group(func(r chi.Router) {
 		r.Use(mw.RequireLogin(store, func(id int) (*models.User, error) {
@@ -216,12 +225,17 @@ func main() {
 			r.Post("/import", h.ImportPost)
 			r.Get("/download/cert/{id}", h.DownloadCert)
 			r.Get("/download/key/{id}", h.DownloadKey)
+			r.Get("/windows", h.WindowsGet)
+			r.Post("/windows", h.WindowsPost)
+			r.Get("/windows/script/{id}", h.WindowsScript)
+			r.Post("/windows/{id}/delete", h.WindowsDelete)
 		})
 
 		// Отзыв (admin)
 		r.Group(func(r chi.Router) {
 			r.Use(mw.RequireRole("admin", store))
 			r.Post("/revoke/{id}", h.Revoke)
+			r.Post("/windows/{id}/block", h.WindowsBlock)
 		})
 
 		// Управление пользователями (admin)

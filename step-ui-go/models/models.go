@@ -114,3 +114,33 @@ type PasswordResetToken struct {
 	UsedAt    *time.Time
 	CreatedAt time.Time
 }
+
+// WinCode — разрешение получить первый сертификат. Действует только для машин из своего списка.
+type WinCode struct {
+	ID        string
+	Secret    string
+	CreatedBy string
+	ExpiresAt time.Time
+}
+
+// WinMachine — машина с Windows, которая сама получает и продлевает сертификат.
+type WinMachine struct {
+	ID         string
+	Name       string // полное имя, оно же имя в сертификате
+	ExtraNames string // другие имена и адреса через пробел
+	Status     string
+	CertHours  int
+	RDP        bool   // настроить удалённый рабочий стол
+	IISSite    string // сайт IIS, которому нужен HTTPS
+	CodeID     string // код, по которому можно получить сертификат; пусто — уже получен
+	CodeKey    string // отпечаток ключа, которому по этому коду выдан сертификат
+	Serial     string // сертификат, установленный на машине
+	CertPEM    string
+	NextSerial string // выпущен, но машина ещё не сообщила, что установила его
+	NextPEM    string
+	ExpiresAt  *time.Time
+	LastSeen   *time.Time
+	LastIP     string
+	OS         string
+	LastError  string
+}
