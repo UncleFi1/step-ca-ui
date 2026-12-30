@@ -28,6 +28,7 @@ import (
 
 	appdb "step-ui/db"
 	"step-ui/models"
+	"step-ui/security"
 )
 
 // Проверка без подмен: хранилища сертификатов, IIS, удалённый рабочий стол и планировщик заданий
@@ -46,6 +47,7 @@ type winState struct {
 	Problem    string   `json:"problem"`
 	Export     string   `json:"export"`
 	KeyFile    string   `json:"keyFile"`
+	KeyOwner   string   `json:"keyOwner"`
 	KeyAccess  []string `json:"keyAccess"`
 	Mine       []string `json:"mine"`
 	Stores     []string `json:"stores"`
@@ -53,13 +55,15 @@ type winState struct {
 	Bindings   []string `json:"bindings"`
 	RDP        string   `json:"rdp"`
 	Task       string   `json:"task"`
+	TaskAccess string   `json:"taskAccess"`
 	Writers    []string `json:"writers"`
+	Owners     []string `json:"owners"`
 	Log        string   `json:"log"`
 }
 
 func (s winState) log(t *testing.T) {
 	t.Helper()
-	t.Logf("problem %q, key %s %v, bindings %v, task %s, folder writers %v", s.Problem, s.KeyFile, s.KeyAccess, s.Bindings, s.Task, s.Writers)
+	t.Logf("problem %q, key %s of %s %v, bindings %v, task %s %s, folder writers %v, owners %v", s.Problem, s.KeyFile, s.KeyOwner, s.KeyAccess, s.Bindings, s.Task, s.TaskAccess, s.Writers, s.Owners)
 }
 
 const winStateScript = `
@@ -71,9 +75,13 @@ $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSA
 $file = Get-ChildItem "$env:ProgramData\Microsoft\Crypto" -Recurse -Force -Filter $key.Key.UniqueName -ErrorAction SilentlyContinue | Select-Object -First 1
 $sid = [Security.Principal.SecurityIdentifier]
 $task = Get-ScheduledTask -TaskName 'Step-CA UI'
+$service = New-Object -ComObject Schedule.Service
+$service.Connect()
+$files = @($dir) + @(Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.FullName })
 @{
     thumbprint = $config.thumbprint; problem = [string]$config.problem
     export = [string]$key.Key.ExportPolicy; keyFile = $file.FullName
+    keyOwner = [string](Get-Acl -LiteralPath $file.FullName).GetOwner($sid)
     keyAccess = @((Get-Acl -LiteralPath $file.FullName).GetAccessRules($true, $true, $sid) | ForEach-Object { "$($_.IdentityReference) $($_.FileSystemRights)" } | Sort-Object)
     mine = @(Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.FriendlyName -eq 'Step-CA UI' } | ForEach-Object { $_.Thumbprint })
     stores = @('Root', 'CA' | ForEach-Object { $s = $_; Get-ChildItem "Cert:\LocalMachine\$s" | ForEach-Object { "$s $($_.Thumbprint)" } })
@@ -81,7 +89,10 @@ $task = Get-ScheduledTask -TaskName 'Step-CA UI'
     bindings = @(Get-WebBinding -Protocol https | ForEach-Object { "$($_.bindingInformation)|$($_.sslFlags)|$($_.certificateHash)" })
     rdp = [string](Get-CimInstance -Namespace root\cimv2\TerminalServices -ClassName Win32_TSGeneralSetting -Filter "TerminalName='RDP-Tcp'").SSLCertificateSHA1Hash
     task = "$($task.Principal.UserId) $($task.State)"
-    writers = @((Get-Acl -LiteralPath $dir).GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band 0x50116) } | ForEach-Object { [string]$_.IdentityReference } | Sort-Object -Unique)
+    taskAccess = $service.GetFolder('\').GetTask('Step-CA UI').GetSecurityDescriptor(5)
+    writers = @($files | ForEach-Object { (Get-Acl -LiteralPath $_).GetAccessRules($true, $true, $sid) } | Where-Object { $_.AccessControlType -eq 'Allow' -and ([int]$_.FileSystemRights -band 0x500D0116) } | ForEach-Object { [string]$_.IdentityReference } | Sort-Object -Unique)
+    # Владелец меняет права на файл, если строки OWNER RIGHTS (S-1-3-4) в них нет.
+    owners = @($files | ForEach-Object { $a = Get-Acl -LiteralPath $_; if (-not ($a.GetAccessRules($true, $true, $sid) | Where-Object { $_.IdentityReference -eq 'S-1-3-4' })) { [string]$a.GetOwner($sid) } } | Sort-Object -Unique)
     log = [string](Get-Content "$dir\log.txt" -Raw -Encoding UTF8)
 } | ConvertTo-Json -Compress
 `
@@ -169,18 +180,24 @@ func (w *realWin) setup(t *testing.T, code *models.WinCode, command string) {
 // daily запускает ежедневное задание в планировщике и ждёт, пока оно закончится.
 func (w *realWin) daily(t *testing.T, result string) winState {
 	t.Helper()
-	got := w.ps(t, `
-$start = (Get-Date).AddSeconds(-1)
+	started := time.Now()
+	out := w.ps(t, `
+$before = (Get-ScheduledTaskInfo -TaskName 'Step-CA UI').LastRunTime
+$start = Get-Date
 Start-ScheduledTask -TaskName 'Step-CA UI'
-for ($i = 0; $i -lt 400; $i++) {
-    Start-Sleep -Milliseconds 500
+for ($i = 0; $i -lt 200; $i++) {
+    Start-Sleep -Milliseconds 300
     $info = Get-ScheduledTaskInfo -TaskName 'Step-CA UI'
-    if ($info.LastRunTime -ge $start -and $info.LastTaskResult -ne 267009 -and (Get-ScheduledTask -TaskName 'Step-CA UI').State -ne 'Running') { break }
+    $state = [string](Get-ScheduledTask -TaskName 'Step-CA UI').State
+    if ($info.LastRunTime -ne $before -and $info.LastTaskResult -ne 267009 -and $state -ne 'Running') { break }
 }
-[string]$info.LastTaskResult`)
+"$($info.LastTaskResult) before $($before.ToString('HH:mm:ss.fff')), started $($start.ToString('HH:mm:ss.fff')), ran $($info.LastRunTime.ToString('HH:mm:ss.fff')), now $((Get-Date).ToString('HH:mm:ss.fff')), $state, checks $i"`)
 	s := w.state(t)
-	if got != result {
-		t.Fatalf("the task ended with %s, want %s\n%s", got, result, s.Log)
+	if took := time.Since(started); took > 20*time.Second {
+		t.Logf("slow: %s, %s\n%s", took, out, s.Log)
+	}
+	if got, _, _ := strings.Cut(out, " "); got != result || strings.HasSuffix(out, "checks 200") {
+		t.Fatalf("the task ended with %s, want %s\n%s", out, result, s.Log)
 	}
 	return s
 }
@@ -259,6 +276,9 @@ func (w *realWin) healthy(t *testing.T, s winState) {
 	if s.Export != "None" || s.Requests != 0 {
 		t.Errorf("key export policy %q, unfinished requests %d", s.Export, s.Requests)
 	}
+	if !slices.Equal(s.Writers, []string{"S-1-5-18", "S-1-5-32-544"}) || len(s.Owners) != 0 {
+		t.Errorf("the script that runs as SYSTEM can be changed by %v and its owner %v", s.Writers, s.Owners)
+	}
 	// Система, администраторы и служба удалённых рабочих столов, больше никто.
 	for _, rule := range s.KeyAccess {
 		if sid, _, _ := strings.Cut(rule, " "); sid != "S-1-5-18" && sid != "S-1-5-32-544" && sid != "S-1-5-20" {
@@ -290,7 +310,11 @@ func TestWindowsReal(t *testing.T) {
 	if len(commands) != 2 {
 		t.Fatalf("%d commands on the page", len(commands))
 	}
-	remote := regexp.MustCompile(`-ComputerName .* -FilePath`).ReplaceAllString(commands[0][1], "-ComputerName localhost -FilePath")
+	// Настоящее удалённое подключение, но к этой же машине. Домена нет, поэтому нужна учётная запись
+	// с паролем: её создаёт сама проверка.
+	t.Setenv("STEPCHECK", "Aa1!"+security.GenerateToken()[:32])
+	login := "(New-Object Management.Automation.PSCredential stepcheck, (ConvertTo-SecureString $env:STEPCHECK -AsPlainText -Force))"
+	remote := regexp.MustCompile(`-ComputerName .* -FilePath`).ReplaceAllLiteralString(commands[0][1], "-ComputerName localhost -Credential "+login+" -FilePath")
 
 	base := []string{"www.stepca.test", "127.0.0.1", "::1"}
 	var secrets []string
@@ -314,11 +338,7 @@ func TestWindowsReal(t *testing.T) {
 		if !strings.HasPrefix(last.Task, "SYSTEM ") {
 			t.Errorf("task runs as %q", last.Task)
 		}
-		for _, sid := range last.Writers { // пользователи, «все», вошедшие, интерактивные
-			if slices.Contains([]string{"S-1-5-32-545", "S-1-1-0", "S-1-5-11", "S-1-5-4"}, sid) {
-				t.Errorf("%s can change the script that runs as SYSTEM", sid)
-			}
-		}
+
 		client := http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{RootCAs: w.roots},
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -334,6 +354,9 @@ func TestWindowsReal(t *testing.T) {
 	t.Run("install over WinRM", func(t *testing.T) {
 		code := w.list(t, base...)
 		secrets = append(secrets, code.Secret)
+		w.ps(t, `
+[void](New-LocalUser -Name stepcheck -Password (ConvertTo-SecureString $env:STEPCHECK -AsPlainText -Force))
+Add-LocalGroupMember -SID S-1-5-32-544 -Member stepcheck`)
 		w.setup(t, code, remote)
 		s := w.state(t)
 		w.healthy(t, s)
@@ -485,29 +508,45 @@ Set-CimInstance -InputObject (Get-StepRdpSetting) -Property @{ SSLCertificateSHA
 		w.healthy(t, w.daily(t, "0"))
 	})
 
-	// Ключ, который служба прочитать не может: удалённый рабочий стол должен продолжить работать.
+	// Негодный сертификат: ключ потерян или закрыт от службы. Удалённый рабочий стол должен
+	// продолжить работать.
 	t.Run("remote desktop rollback", func(t *testing.T) {
 		out := w.ps(t, winClientFunctions+`
 function Grant-StepKeyRead {}
-$ours = Get-StepCertificate `+psString(last.Thumbprint)+`
-$bad = New-SelfSignedCertificate -DnsName `+psString(w.name)+` -CertStoreLocation Cert:\LocalMachine\My
-try { [void](Set-StepRdp $bad @()); 'custom: NO ERROR' } catch { "custom: $($_.Exception.Message)" }
-"custom kept: $((Get-StepRdpShown) -eq $ours.Thumbprint)"
-Remove-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name SSLCertificateSHA1Hash
-$auto = Get-StepRdpShown
-"default differs: $($auto -and $auto -ne $ours.Thumbprint)"
-try { [void](Set-StepRdp $bad @()); 'default: NO ERROR' } catch { "default: $($_.Exception.Message)" }
-"default kept: $((Get-StepRdpShown) -eq $auto), type $((Get-StepRdpSetting).SSLCertificateSHA1HashType)"`)
+foreach ($mode in 'custom', 'default') {
+    foreach ($kind in 'lost', 'denied') {
+        $bad = New-SelfSignedCertificate -DnsName `+psString(w.name)+` -CertStoreLocation Cert:\LocalMachine\My
+        $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($bad)
+        $file = "$env:ProgramData\Microsoft\Crypto\Keys\$($key.Key.UniqueName)"
+        $key.Dispose()
+        $acl = [IO.File]::GetAccessControl($file, 'Access')
+        $access = $acl.GetSecurityDescriptorSddlForm('Access')
+        if ($kind -eq 'lost') { [IO.File]::Delete($file) }
+        else {
+            $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier 'S-1-5-20'), 'Read', 'Deny')))
+            [IO.File]::SetAccessControl($file, $acl)
+        }
+        Set-CimInstance -InputObject (Get-StepRdpSetting) -Property @{ SSLCertificateSHA1Hash = `+psString(last.Thumbprint)+` }
+        if ($mode -eq 'default') { Remove-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name SSLCertificateSHA1Hash }
+        $before = Get-StepRdpShown
+        $text = 'accepted'
+        try { [void](Set-StepRdp $bad @()) } catch { $text = $_.Exception.Message }
+        try { $after = Get-StepRdpShown } catch { $after = $_.Exception.Message }
+        $what = if ($after -eq $before) { 'kept' } elseif ($after -eq $bad.Thumbprint) { 'new' } else { "BROKEN $after" }
+        "$mode $kind => $what, type $((Get-StepRdpSetting).SSLCertificateSHA1HashType), $text ($access)"
+    }
+}`)
 		t.Log(out)
-		for _, want := range []string{"custom: с новым сертификатом служба не ответила, возвращён прежний", "custom kept: True", "default differs: True",
-			"default: с новым сертификатом служба не ответила, возвращён прежний", "default kept: True"} {
+		for _, want := range []string{"custom lost => kept, type 3, ", "default lost => kept, type 1, "} {
 			if !strings.Contains(out, want) {
 				t.Errorf("no %q", want)
 			}
 		}
+		if strings.Contains(out, "BROKEN") || strings.Contains(out, "kept, type 3, accepted") || strings.Contains(out, "kept, type 1, accepted") {
+			t.Error("remote desktop does not work or the failure is not reported")
+		}
 		w.healthy(t, w.daily(t, "0"))
 	})
-
 	t.Run("expired certificate", func(t *testing.T) {
 		w.ttl = 100 * time.Second
 		w.list(t, append(base, "portal.stepca.test", "xn--80aswg.stepca.test", "short.stepca.test")...)

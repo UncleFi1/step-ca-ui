@@ -39,6 +39,15 @@ function Get-StepMachineName {
     return ((@($ip.HostName, $ip.DomainName) | Where-Object { $_ }) -join '.').ToLowerInvariant()
 }
 
+# Файлы из этой папки выполняет система, поэтому менять их могут только она и администраторы. По
+# умолчанию Windows дала бы полный доступ и тому, кто запустил скрипт: программа, открытая им без
+# повышения прав, смогла бы подменить файл. OW — владелец файла, ему хватит чтения.
+function Protect-StepFolder {
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;OW)', 'Access, Owner, Group')
+    [IO.Directory]::SetAccessControl($StepDir, $acl)
+}
+
 function Register-StepTask {
     $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$StepDir\client.ps1`""
     $trigger = New-ScheduledTaskTrigger -Daily -At '10:00' -RandomDelay (New-TimeSpan -Hours 4)
@@ -90,8 +99,8 @@ function Install-StepClient([string]$Secret) {
         throw $problem
     }
 
-    # В Program Files писать могут только администраторы, а этот файл потом выполняет система.
     [void](New-Item -ItemType Directory -Force -Path $StepDir)
+    Protect-StepFolder
     Set-Content -LiteralPath (Join-Path $StepDir 'client.ps1') -Encoding UTF8 -Value ($StepClient + @'
 
 try { Update-StepCertificate } catch { Write-StepLog "Ошибка: $($_.Exception.Message)"; exit 1 }

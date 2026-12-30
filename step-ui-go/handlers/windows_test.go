@@ -1138,6 +1138,7 @@ const winStubs = `
 $script:certs = @{}
 function Assert-StepMachine {}
 function Get-StepMachineName { 'srv01.company.local' }
+function Protect-StepFolder { "protected, files: $(@(Get-ChildItem $StepDir -Filter *.ps1).Count)" }
 function Register-StepTask { 'task registered' }
 function Add-StepCA($Certificate, $StoreName) { "$StoreName store: $($Certificate.Subject)" | Out-Host }
 function Set-StepServices($Settings, $New, $Old) { "services: rdp=$($Settings.rdp) iis=$($Settings.iisSite) names=$($Settings.names -join ',') old=$(@($Old).Count)" | Out-Host; return $script:trouble }
@@ -1213,7 +1214,7 @@ $e = $null; [void][Management.Automation.Language.Parser]::ParseInput($saved, [r
 	if m.Status != appdb.WinActive || m.LastError != "IIS: нет сайта" || !strings.Contains(m.OS, "Windows") {
 		t.Errorf("machine: %+v", m)
 	}
-	for _, want := range []string{"task registered", "Root store: CN=root", "client.ps1 errors: 0", "files: client.ps1,config.json,log.txt", `"machine":`, "names=srv01.company.local,srv01,portal.company.local,192.168.1.20"} {
+	for _, want := range []string{"protected, files: 0", "task registered", "Root store: CN=root", "client.ps1 errors: 0", "files: client.ps1,config.json,log.txt", `"machine":`, "names=srv01.company.local,srv01,portal.company.local,192.168.1.20"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output has no %q", want)
 		}

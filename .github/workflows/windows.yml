@@ -39,6 +39,7 @@ jobs:
           Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
           Start-Service TermService
           Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' LocalAccountTokenFilterPolicy 1
 
           # The same as in a domain: a DNS suffix, a policy that wants signed downloads, full logging.
           foreach ($n in 'Domain', 'NV Domain') { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' $n 'stepca.test' }
