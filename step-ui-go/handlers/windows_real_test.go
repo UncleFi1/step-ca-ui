@@ -124,6 +124,35 @@ func (w *realWin) ps(t *testing.T, script string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// asUser выполняет скрипт от имени stepuser, обычного пользователя этой машины.
+func (w *realWin) asUser(t *testing.T, script string) string {
+	t.Helper()
+	const path = `C:\stepuser.ps1` // отсюда его прочитает любой пользователь
+	if err := os.WriteFile(path, []byte("\xef\xbb\xbf\"as $env:USERNAME\"\r\n"+script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(path)
+	out := w.ps(t, `
+$start = New-Object Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe", '-NoProfile -NonInteractive -File `+path+`'
+$start.UserName = 'stepuser'
+$start.Domain = $env:COMPUTERNAME
+$start.Password = ConvertTo-SecureString $env:STEPCHECK -AsPlainText -Force
+$start.LoadUserProfile = $true
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.RedirectStandardOutput = $true
+$start.WorkingDirectory = 'C:\'
+$process = [Diagnostics.Process]::Start($start)
+$process.StandardOutput.ReadToEnd()
+$process.WaitForExit()
+"exit $($process.ExitCode)"`)
+	t.Log(out)
+	if !strings.HasPrefix(out, "as stepuser") {
+		t.Error("the script did not run as an ordinary user")
+	}
+	return out
+}
+
 func (w *realWin) state(t *testing.T) winState {
 	t.Helper()
 	var s winState
@@ -379,40 +408,32 @@ foreach ($c in 'localhost', $env:COMPUTERNAME) { try { "$c $(Invoke-Command -Com
 		t.FailNow() // остальному не на чем работать
 	}
 
-	t.Run("install over WinRM", func(t *testing.T) {
-		code := w.list(t, base...)
-		secrets = append(secrets, code.Secret)
+	t.Run("name taken by a user", func(t *testing.T) {
 		// Обычный пользователь этой машины заранее занимает имя задания и открывает его для себя.
-		asUser := "\nInvoke-Command -ComputerName $env:COMPUTERNAME -Credential " + strings.Replace(login, "stepcheck", "stepuser", 1)
-		t.Log(w.ps(t, `
+		w.ps(t, `
 $password = ConvertTo-SecureString $env:STEPCHECK -AsPlainText -Force
 foreach ($name in 'stepcheck', 'stepuser') { [void](New-LocalUser -Name $name -Password $password) }
 Add-LocalGroupMember -SID S-1-5-32-544 -Member stepcheck
-Add-LocalGroupMember -SID S-1-5-32-580 -Member stepuser
-Unregister-ScheduledTask -TaskName 'Step-CA UI' -Confirm:$false`+asUser+` {
-    $s = New-Object -ComObject Schedule.Service
-    try {
-        $s.Connect()
-        $task = $s.NewTask(0)
-        $task.Actions.Create(0).Path = 'cmd.exe'
-        $task.Principal.LogonType = 3
-        [void]$s.GetFolder('\').RegisterTaskDefinition('Step-CA UI', $task, 2, $null, $null, 3, 'D:(A;;FA;;;WD)')
-        "the name is taken: $($s.GetFolder('\').GetTask('Step-CA UI').GetSecurityDescriptor(5))"
-    } catch { "the name is not taken: $($_.Exception.Message)" }
-}`))
+Add-LocalGroupMember -SID S-1-5-32-545 -Member stepuser
+Unregister-ScheduledTask -TaskName 'Step-CA UI' -Confirm:$false`)
+		w.asUser(t, `
+$s = New-Object -ComObject Schedule.Service
+try {
+    $s.Connect()
+    $task = $s.NewTask(0)
+    $task.Actions.Create(0).Path = 'cmd.exe'
+    $task.Principal.LogonType = 3
+    [void]$s.GetFolder('\').RegisterTaskDefinition('Step-CA UI', $task, 2, $null, $null, 3, 'D:(A;;FA;;;WD)')
+    "the name is taken: $($s.GetFolder('\').GetTask('Step-CA UI').GetSecurityDescriptor(5))"
+} catch { "the name is not taken: $($_.Exception.Message)" }`)
+	})
+
+	t.Run("install over WinRM", func(t *testing.T) {
+		code := w.list(t, base...)
+		secrets = append(secrets, code.Secret)
 		w.setup(t, code, remote)
 		s := w.state(t)
 		s.log(t)
-		out := w.ps(t, asUser+` {
-    $s = New-Object -ComObject Schedule.Service
-    try { $s.Connect(); $s.GetFolder('\').GetTask('Step-CA UI').Enabled = $false; 'TASK IS DISABLED' } catch { "disable: $($_.Exception.Message)" }
-    try { $s.GetFolder('\').DeleteTask('Step-CA UI', 0); 'TASK IS DELETED' } catch { "delete: $($_.Exception.Message)" }
-    try { [IO.File]::AppendAllText('C:\Program Files\Step-CA UI\client.ps1', '#'); 'CLIENT IS CHANGED' } catch { "write: $($_.Exception.Message)" }
-}`)
-		t.Log(out)
-		if strings.Contains(out, " IS ") {
-			t.Error("an ordinary user can stop or change the renewal")
-		}
 		w.healthy(t, s)
 		if s.Thumbprint == last.Thumbprint || !slices.Contains(s.Mine, last.Thumbprint) {
 			t.Errorf("was %s, now %s, in the store %v", last.Thumbprint, s.Thumbprint, s.Mine)
@@ -420,6 +441,22 @@ Unregister-ScheduledTask -TaskName 'Step-CA UI' -Confirm:$false`+asUser+` {
 		last = s
 	})
 
+	t.Run("ordinary user", func(t *testing.T) {
+		out := w.asUser(t, `
+$s = New-Object -ComObject Schedule.Service
+$s.Connect()
+try { $s.GetFolder('\').GetTask('Step-CA UI').Enabled = $false; 'disable: DONE' } catch { "disable: $($_.Exception.Message)" }
+try { $s.GetFolder('\').DeleteTask('Step-CA UI', 0); 'delete: DONE' } catch { "delete: $($_.Exception.Message)" }
+try { [IO.File]::AppendAllText("$env:ProgramFiles\Step-CA UI\client.ps1", '#'); 'write: DONE' } catch { "write: $($_.Exception.Message)" }
+try { [IO.File]::WriteAllText("$env:ProgramFiles\Step-CA UI\new.ps1", '#'); 'plant: DONE' } catch { "plant: $($_.Exception.Message)" }
+try { [void][IO.File]::ReadAllBytes(`+psString(last.KeyFile)+`); 'key: DONE' } catch { "key: $($_.Exception.Message)" }`)
+		for _, try := range []string{"disable: ", "delete: ", "write: ", "plant: ", "key: "} {
+			if !strings.Contains(out, try) || strings.Contains(out, try+"DONE") {
+				t.Errorf("an ordinary user, %s", try)
+			}
+		}
+		w.healthy(t, w.state(t))
+	})
 	t.Run("event log", func(t *testing.T) {
 		// Коды берём из файла: текст этой проверки Windows тоже запишет в журнал. Последний код передаём
 		// обычным параметром: он обязан найтись, иначе искали не там.
