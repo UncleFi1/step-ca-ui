@@ -1,0 +1,181 @@
+{{define "content"}}
+<div class="page-header">
+  <div><div class="breadcrumb">certificates &middot; windows</div><h1>Машины с Windows</h1></div>
+</div>
+
+{{range .Codes}}
+<div class="card win-code">
+  <div class="card-header"><h3>Скрипт готов, машин: {{len .Machines}}</h3><span class="win-muted">действует до {{.ExpiresAt.Local.Format "2006-01-02 15:04"}}</span></div>
+  <div class="card-body">
+    <ol class="win-steps">
+      <li>
+        <a href="/windows/script/{{.ID}}" class="btn btn-sm">Скачать step-ca-windows.zip</a>
+        <span class="win-muted">Распакуйте архив. Внутри скрипт и код доступа к нему: не выкладывайте их в общие папки, а после установки удалите.</span>
+        <div class="win-muted">Машины будут обращаться к <code>{{$.MachinesURL}}</code>. Другой адрес задаётся в <code>PUBLIC_URL</code>.</div>
+        {{if .Working}}<div class="win-muted">Уже работают: {{.Working}}. Новые имена и настройки они получат сами в течение суток, новый срок — при следующем продлении. Скрипт нужен, только если Windows переустановили или машина потеряла связь.</div>{{end}}
+      </li>
+      <li>
+        Откройте PowerShell в распакованной папке и запустите скрипт на машинах от имени администратора. Сразу на всех, если на них включено удалённое управление (WinRM), на серверах оно обычно включено:
+        <div class="win-cmd"><code>powershell.exe -ExecutionPolicy Bypass -Command "Unblock-File .\step-ca-windows.ps1; Invoke-Command -ComputerName {{range $i, $m := .Machines}}{{if $i}},{{end}}{{$m}}{{end}} -FilePath .\step-ca-windows.ps1 -ArgumentList ([Net.NetworkCredential]::new('', (Get-Content .\step-ca-code.txt -TotalCount 1)).SecurePassword)"</code><button type="button" class="btn btn-ghost btn-sm" onclick="winCopy(this)">Скопировать</button></div>
+        Или на каждой машине отдельно, оба файла рядом:
+        <div class="win-cmd"><code>powershell.exe -ExecutionPolicy Bypass -Command "Unblock-File .\step-ca-windows.ps1; .\step-ca-windows.ps1"</code><button type="button" class="btn btn-ghost btn-sm" onclick="winCopy(this)">Скопировать</button></div>
+      </li>
+    </ol>
+  </div>
+</div>
+{{end}}
+
+<div class="card">
+  <div class="card-header"><h3>Добавить машины</h3></div>
+  <div class="card-body">
+    <form method="POST" action="/windows" id="winForm">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <div class="form-full">
+        <label for="winList">Имена машин, по одному в строке</label>
+        <textarea name="machines" id="winList" rows="6" spellcheck="false" required placeholder="srv01.company.local&#10;srv02.company.local; portal.company.local 192.168.1.20&#10;pc15.company.local"></textarea>
+        <p class="win-hint">Нужно полное имя, как в домене. После точки с запятой можно добавить другие имена и адреса, например имя сайта. Короткое имя (srv01) попадёт в сертификат само.</p>
+        <details class="win-hint">
+          <summary>Как получить список из домена</summary>
+          На контроллере домена или на компьютере с модулем ActiveDirectory:
+          <div class="win-cmd"><code>(Get-ADComputer -Filter 'Enabled -eq $true').DNSHostName | Sort-Object | Set-Clipboard</code><button type="button" class="btn btn-ghost btn-sm" onclick="winCopy(this)">Скопировать</button></div>
+        </details>
+      </div>
+      <div class="form-row">
+        <div>
+          <label>Срок сертификата</label>
+          <select name="duration" id="winDuration">
+            <option value="4380h">6 месяцев</option>
+            <option value="8760h" selected>1 год</option>
+          </select>
+        </div>
+        <div>
+          <label>Скрипт действует</label>
+          <select name="code_ttl">
+            <option value="24h" selected>1 день</option>
+            <option value="7d">7 дней</option>
+            <option value="30d">30 дней</option>
+          </select>
+        </div>
+      </div>
+      <div class="win-options">
+        <label class="check-row"><input type="checkbox" name="rdp" id="winRDP" checked> Удалённый рабочий стол: подставить сертификат</label>
+        <label class="check-row"><input type="checkbox" name="iis" id="winIIS"> IIS: включить HTTPS на сайте</label>
+        <input type="text" name="iis_site" id="winSite" value="Default Web Site" aria-label="Сайт IIS" autocomplete="off" hidden>
+        <p class="win-hint" style="margin-top:0">Скрипт не заменит действующий сертификат другого центра, например купленный, и сертификат вашего CA с другими именами. О том и другом он сообщит здесь.</p>
+        <label class="check-row"><input type="checkbox" name="replace" id="winReplace"> Заменить имена и настройки машин, которые уже в списке</label>
+        <p class="win-hint" style="margin-top:0">Без этой отметки у них только добавятся новые имена.</p>
+      </div>
+      <button type="submit" class="btn">Добавить и получить скрипт</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h3>Доверие к вашему CA</h3></div>
+  <div class="card-body">
+    <p class="win-hint" style="margin-top:0">Скрипт добавляет корневой сертификат на саму машину. Но предупреждение видит тот, кто к ней подключается, поэтому корневому сертификату должны доверять все компьютеры домена. Один раз скачайте его в админ-панели и выполните под администратором предприятия:</p>
+    <div class="win-cmd"><code>certutil -dspublish -f home-ca-root.crt RootCA</code><button type="button" class="btn btn-ghost btn-sm" onclick="winCopy(this)">Скопировать</button></div>
+    <p class="win-hint">Компьютеры получат его при обновлении групповой политики, обычно за несколько часов, сразу можно командой <code>gpupdate /force</code>.</p>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h3>Список машин</h3><span class="win-muted">Всего: {{len .Machines}}</span></div>
+  <div class="tbl-wrap">
+  <table class="tbl">
+    <thead><tr><th>Машина</th><th>Состояние</th><th>Сертификат до</th><th>Последняя связь</th><th>Назначение</th><th>Действия</th></tr></thead>
+    <tbody>
+    {{range .Machines}}
+    <tr>
+      <td><strong>{{.Name}}</strong>{{if .ExtraNames}}<div class="win-muted">{{.ExtraNames}}</div>{{end}}{{if .OS}}<div class="win-muted">{{.OS}}</div>{{end}}</td>
+      <td>
+        {{if eq .Status "blocked"}}<span class="badge danger">отключена</span>
+        {{else if .CodeKey}}<span class="badge warn">не установлен</span><div class="win-muted win-note">Сертификат выдан, но скрипт не сообщил об установке. Если он завершился ошибкой, добавьте машину ещё раз.</div>
+        {{else if and (eq .Status "waiting") (index $.LiveCodes .CodeID)}}<span class="badge blue">ждёт скрипта</span>
+        {{else if eq .Status "waiting"}}<span class="badge gray">код истёк</span>
+        {{else if le (daysLeft .ExpiresAt) 0}}<span class="badge danger">истёк</span>
+        {{else if .LastError}}<span class="badge warn">есть ошибка</span>
+        {{else if lt (daysLeft .LastSeen) -7}}<span class="badge warn">нет связи</span>
+        {{else}}<span class="badge ok">работает</span>{{end}}
+        {{if and (eq .Status "active") (not .CodeKey) (index $.LiveCodes .CodeID)}}<div class="win-muted win-note">Новый скрипт ещё не запускали</div>{{end}}
+        {{if .LastError}}<div class="win-error">{{.LastError}}</div>{{end}}
+      </td>
+      <td>{{fmtTime .ExpiresAt}}</td>
+      <td>{{fmtTime .LastSeen}}{{if .LastIP}}<div class="win-muted">{{.LastIP}}</div>{{end}}</td>
+      <td>{{if .RDP}}<span class="badge gray">RDP</span> {{end}}{{if .IISSite}}<span class="badge gray">IIS: {{.IISSite}}</span>{{end}}</td>
+      <td>
+        <div class="cert-actions" style="justify-content:flex-start;flex-wrap:nowrap">
+        {{if ne .Status "blocked"}}
+        <button type="button" class="btn btn-ghost btn-sm" onclick="winEdit(this)" data-line="{{.Name}}{{if .ExtraNames}}; {{.ExtraNames}}{{end}}" data-hours="{{.CertHours}}h" data-rdp="{{.RDP}}" data-site="{{.IISSite}}">Изменить</button>
+        {{end}}
+        {{if or .Serial .NextSerial}}{{if eq $.Session.Role "admin"}}
+        <form method="POST" action="/windows/{{.ID}}/block" style="display:inline"
+          data-confirm="Отозвать сертификат &quot;{{.Name}}&quot; и больше не выдавать новых?"
+          data-confirm-btn="Отключить" data-confirm-class="danger" data-confirm-title="Отключение машины">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="btn btn-danger btn-sm">Отключить</button>
+        </form>
+        {{end}}{{else if or (ne .Status "blocked") (eq $.Session.Role "admin")}}
+        <form method="POST" action="/windows/{{.ID}}/delete" style="display:inline"
+          data-confirm="Убрать &quot;{{.Name}}&quot; из списка?"
+          data-confirm-btn="Убрать" data-confirm-class="warning" data-confirm-title="Список машин">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="btn btn-ghost btn-sm">Убрать</button>
+        </form>
+        {{end}}
+        </div>
+      </td>
+    </tr>
+    {{else}}
+    <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px">Пока ни одной машины</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<style>
+.win-code{border-color:var(--accent)}
+.win-muted{color:var(--muted);font-size:11px;font-weight:400}
+.win-hint{color:var(--muted);font-size:12px;line-height:1.6;margin:8px 0 0}
+.win-hint summary{cursor:pointer}
+.win-steps{margin:0;padding-left:18px;font-size:12px;line-height:1.7}
+.win-steps li+li{margin-top:12px}
+.win-cmd{display:flex;gap:8px;align-items:flex-start;margin:6px 0 10px}
+.win-cmd code{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);overflow-wrap:anywhere;max-height:120px;overflow-y:auto}
+.win-options{display:grid;gap:10px;margin:4px 0 16px;max-width:520px}
+.win-error{color:var(--warn);font-size:11px;white-space:normal;max-width:320px;margin-top:4px}
+.win-note{white-space:normal;max-width:320px;margin-top:4px}
+#winList{font-family:var(--mono);resize:vertical}
+</style>
+
+<script>
+function winCopy(btn){
+  var text = btn.parentNode.querySelector('code').innerText;
+  function done(){ var old = btn.textContent; btn.textContent = 'Скопировано'; setTimeout(function(){ btn.textContent = old; }, 1500); }
+  if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done); return; }
+  var ta = document.createElement('textarea');
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  try { if (document.execCommand('copy')) done(); } finally { document.body.removeChild(ta); }
+}
+function winEdit(btn){
+  function el(id){ return document.getElementById(id); }
+  function changed(e){ e.dispatchEvent(new Event('change', {bubbles: true})); }
+  var d = btn.dataset, term = el('winDuration');
+  el('winList').value = d.line;
+  term.value = d.hours; changed(term);
+  el('winRDP').checked = d.rdp === 'true';
+  el('winIIS').checked = d.site !== ''; changed(el('winIIS'));
+  el('winSite').value = d.site || 'Default Web Site';
+  el('winReplace').checked = true;
+  el('winForm').scrollIntoView({behavior: 'smooth', block: 'center'});
+  el('winList').focus({preventScroll: true});
+}
+(function(){
+  var iis = document.getElementById('winIIS'), site = document.getElementById('winSite');
+  function sync(){ site.hidden = !iis.checked; site.required = iis.checked; }
+  iis.addEventListener('change', sync); sync();
+})();
+</script>
+{{end}}

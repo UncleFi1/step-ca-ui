@@ -21,8 +21,8 @@ var StartedAt time.Time
 
 // Версионирование — переопределяется через ldflags при сборке
 var (
-	Version   = "1.9.2"
-	BuildDate = "2026-12-29"
+	Version   = "1.10.0"
+	BuildDate = "2026-12-31"
 	GitCommit = "unknown"
 )
 
@@ -41,6 +41,7 @@ type Handler struct {
 	updates   *updateChecker // nil — проверка новых версий выключена
 	terminals terminals
 	codes     usedCodes
+	nonces    usedNonces
 }
 
 func New(db *sql.DB, cfg *config.Config, store *sessions.CookieStore) *Handler {
@@ -61,6 +62,7 @@ func (h *Handler) loadTemplates() {
 		"certificate_detail",
 		"issue",
 		"import",
+		"windows",
 		"provisioners",
 		"history",
 		"admin",

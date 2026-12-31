@@ -16,6 +16,7 @@ import (
 const (
 	secretToken   = "cf-secret-token"
 	webhookSecret = "hook-secret"
+	winCodeSecret = "00112233445566778899aabbccddeeff"
 )
 
 // pageRow отвечает на запросы страниц: один пользователь и по одной записи.
@@ -42,6 +43,10 @@ func pageRow(q string) []driver.Value {
 		return []driver.Value{int64(1), true, "http://127.0.0.1:1/" + webhookSecret, true, int64(30), true, true, true, "smtp.local", int64(587), "starttls", "u", "smtp-pass", "a@b.c", now}
 	case strings.HasPrefix(q, "SELECT id,name,domain"):
 		return []driver.Value{int64(1), "site", "site.local", "", "", now, now.Add(time.Hour), "42", "active", "EC:P-256", now}
+	case strings.Contains(q, "FROM win_machines"):
+		return []driver.Value{"m1", "srv01.company.local", "portal.local", "active", int64(8760), true, "Default Web Site", "c1", "", "42", "", "", "", now.Add(time.Hour), now, "10.0.0.7", "Windows Server 2022", "IIS: нет сайта"}
+	case strings.Contains(q, "FROM win_codes"):
+		return []driver.Value{"c1", winCodeSecret, "admin", now.Add(time.Hour)}
 	case strings.HasPrefix(q, "SELECT id, username, role, is_active, expires_at"):
 		return []driver.Value{int64(3), "guest", "viewer", true, now, now, "note"}
 	case strings.HasPrefix(q, "SELECT id,username,ip,success"):
@@ -59,7 +64,7 @@ func TestAllPagesRender(t *testing.T) {
 	h := s.h
 	pages := map[string]http.HandlerFunc{
 		"/": h.Home, "/dashboard": h.Dashboard, "/certificates": h.Certificates, "/certificates/1": h.CertificateDetails,
-		"/history": h.History, "/provisioners": h.Provisioners, "/issue": h.IssueGet, "/import": h.ImportGet,
+		"/history": h.History, "/provisioners": h.Provisioners, "/issue": h.IssueGet, "/windows": h.WindowsGet, "/import": h.ImportGet,
 		"/le": h.LEDashboard, "/le/issue": h.LEIssueGet, "/le/settings": h.LESettingsGet, "/le/logs": h.LELogs,
 		"/profile": h.ProfileGet, "/profile/2fa": h.Profile2FAGet,
 		"/admin": h.AdminGet, "/admin/users": h.Users, "/admin/users/1": h.UserProfile, "/admin/users-temp": h.AdminUsersTempGet,
@@ -92,7 +97,7 @@ func TestAllPagesRender(t *testing.T) {
 			if strings.Contains(html, "База данных не ответила") {
 				t.Error("page reports a database error")
 			}
-			for _, secret := range []string{secretToken, "smtp-pass"} {
+			for _, secret := range []string{secretToken, "smtp-pass", winCodeSecret} {
 				if strings.Contains(html, secret) {
 					t.Errorf("page contains the secret %q", secret)
 				}

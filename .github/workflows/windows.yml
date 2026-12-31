@@ -1,0 +1,76 @@
+name: Windows
+
+# Выдача сертификатов машинам с Windows без подмен: хранилища, IIS, удалённый рабочий стол,
+# WinRM и задание от имени системы. Машины одноразовые, после проверки GitHub их удаляет.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/windows.yml
+      - step-ui-go/handlers/windows*
+      - step-ui-go/templates/windows*
+
+permissions:
+  contents: read
+
+jobs:
+  enroll:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare Windows
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-CimInstance Win32_OperatingSystem).ProductType -eq 1) {
+              Enable-WindowsOptionalFeature -Online -All -NoRestart -FeatureName IIS-WebServerRole, IIS-WebServer, IIS-DefaultDocument, IIS-StaticContent, IIS-ManagementScriptingTools | Out-Null
+          } else {
+              Install-WindowsFeature Web-Server, Web-Scripting-Tools | Out-Null
+          }
+          Start-Service W3SVC
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
+          Start-Service TermService
+          Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' LocalAccountTokenFilterPolicy 1
+
+          # The same as in a domain: a DNS suffix, a policy that wants signed downloads, full logging.
+          foreach ($n in 'Domain', 'NV Domain') { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' $n 'stepca.test' }
+          # A new suffix without a restart: Windows would refuse the machine a session to itself.
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' DisableLoopbackCheck 1 -Type DWord
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
+          New-Item -Force $policy, "$policy\ScriptBlockLogging", "$policy\ModuleLogging\ModuleNames", "$policy\Transcription" | Out-Null
+          Set-ItemProperty $policy EnableScripts 1
+          Set-ItemProperty $policy ExecutionPolicy 'RemoteSigned'
+          Set-ItemProperty "$policy\ScriptBlockLogging" EnableScriptBlockLogging 1
+          Set-ItemProperty "$policy\ModuleLogging" EnableModuleLogging 1
+          Set-ItemProperty "$policy\ModuleLogging\ModuleNames" '*' '*'
+          Set-ItemProperty "$policy\Transcription" EnableTranscripting 1
+          Set-ItemProperty "$policy\Transcription" OutputDirectory 'C:\Transcripts'
+          wevtutil sl Microsoft-Windows-PowerShell/Operational /ms:209715200
+          Get-NetTCPConnection -State Listen | Where-Object { 80, 443, 3389, 5985 -contains $_.LocalPort } | Format-Table LocalAddress, LocalPort, OwningProcess
+
+      - name: Test
+        shell: bash
+        working-directory: step-ui-go
+        env:
+          STEP_UI_REAL_WINDOWS: 'yes'
+        run: go test -vet=off -count=1 -timeout 30m -v -run '^TestWindows' ./handlers 2>&1 | tee "$RUNNER_TEMP/out.txt"
+
+      # Журнал виден только тем, кто вошёл на GitHub, а такие заметки может прочитать каждый.
+      - name: Report
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP" && [ -f out.txt ] || exit 0
+          tr -d '\r' < out.txt | sed -n '/^=== RUN   TestWindowsReal$/,/^--- .*TestWindowsReal /p; /^ *--- /p; /^\(ok\|FAIL\|panic\)/p' | split -C 3900 - part-
+          for f in $(ls part-* | head -n 10); do
+            echo "::notice title=${{ matrix.os }} $f::$(sed 's/%/%25/g' "$f" | awk '{printf "%s%%0A", $0}')"
+          done

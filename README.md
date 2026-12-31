@@ -36,6 +36,7 @@ Issue, revoke and track certificates of your own certificate authority without t
 
 ## What's new
 
+- **1.10** — certificates for Windows servers and PCs: a machine gets its certificate itself, puts it into Remote Desktop and IIS, and renews it.
 - **1.9** — a terminal of the server in the admin panel, 2FA required by role and reset by an administrator. Since 1.9.1 a terminal that you allowed on the server is ready right after 2FA is set up.
 - **1.8** — a notice about a new version in the admin panel and automatic nightly updates with a backup and a rollback.
 - **1.7.1** — security fixes, working revocation with a revocation list (CRL), your own password at first login, containers without privileged mode.
@@ -50,6 +51,7 @@ All versions are on the [releases page](https://github.com/UncleFi1/step-ca-ui/r
 
 - **Issue, reissue, revoke, import.** Templates for servers, internal services, wildcard names and clients; EC P-256/P-384 and RSA 2048/4096 keys; from 1 month to 10 years.
 - **Search and details.** Filters by state and key type, SANs, fingerprints, a check of the key and the chain, ready configuration fragments for nginx, Apache and Traefik.
+- **Windows machines.** Servers and PCs of your domain get a certificate themselves, put it into Remote Desktop and IIS, and renew it. The private key never leaves the machine. [How to set it up](#faq).
 - **Revocation list (CRL).** Updated right after a revocation, its address is written into every certificate you issue.
 - **Let's Encrypt.** Public certificates next to your own ones: HTTP-01 or DNS-01 with Cloudflare (needed for wildcard names), renewed automatically 30 days before they expire.
 - **History.** Who issued, reissued, revoked or imported a certificate, and when.
@@ -141,9 +143,10 @@ Docker opens these ports itself, and `ufw` on the server does not block them. To
 |--------------------------------------------------------------|--------|---------|-------|
 | View certificates, history and provisioners                  | ✅     | ✅      | ✅    |
 | Issue, reissue, import                                       | ❌     | ✅      | ✅    |
+| Windows machines: add, download the script                   | ❌     | ✅      | ✅    |
 | Download certificates and **private keys**                   | ❌     | ✅      | ✅    |
 | Let's Encrypt: certificates and settings                     | ❌     | ✅      | ✅    |
-| Revoke certificates, download root and intermediate CA files | ❌     | ❌      | ✅    |
+| Revoke certificates, disconnect machines, download CA files  | ❌     | ❌      | ✅    |
 | Users, security log, backup, notifications, server console   | ❌     | ❌      | ✅    |
 
 **Temporary users** can have any role. The account is blocked within a minute after its term ends.
@@ -202,7 +205,7 @@ Set the port in `.env`:
 ```env
 UI_HTTPS_PORT=8443
 ```
-Then apply it: `sudo docker compose up -d step-ui`. If `PUBLIC_URL` is set, change the port there too.
+Then apply it: `sudo docker compose up -d step-ui`. If `PUBLIC_URL` is set, change the port there too. Windows machines remember the previous port: add them to the list again and run a new script.
 
 Do not edit `docker-compose.yml`: automatic updates stop when project files are changed.
 </details>
@@ -248,6 +251,32 @@ The script generates a random password, saves it in the database and in `.env`, 
 - Other provisioners of step-ca, and a provisioner with its own certificate template, are left alone: add `"crlDistributionPoints"` to their templates yourself.
 
 `Админ-панель → CA integrity` (Admin panel → CA integrity) shows the state of the list.
+</details>
+
+<details>
+<summary><b>How do I give certificates to Windows servers and PCs?</b></summary>
+
+1. **Check the address.** The machines remember the address from `PUBLIC_URL` or, if it is not set, `https://HOST_IP:UI_HTTPS_PORT`. The address you open the UI at does not matter; the right one is shown next to the download button. If the IP address of the server may change, first set DNS names in `.env`: `PUBLIC_URL` for the UI and `STEPCA_CRL_URL` for the revocation list.
+2. **Make the domain trust your CA.** Download the root certificate in the admin panel and run this once as an enterprise administrator: `certutil -dspublish -f home-ca-root.crt RootCA`. Computers of the domain get it with group policy. Without it whoever connects to a machine still sees the warning.
+3. **Add the machines** on the page `Сертификаты → Машины с Windows` (Certificates → Windows machines): full names as in the domain, and after a semicolon other names and addresses people use to connect.
+4. **Download the archive, unpack it and run the script** on the machines as an administrator: on all of them at once with `Invoke-Command` or on each one separately. The page has ready commands.
+
+The script creates the key on the machine itself, installs the certificate, puts it into Remote Desktop and, if you choose so, into IIS, and adds a daily task. The task renews the certificate when a third of its lifetime is left and reports errors to the same page.
+
+- You need Windows 10, Windows Server 2016 or newer, and the machines must reach the port of the UI. Clients that check revocation also need the port of the revocation list (9080).
+- The script does not work on a domain controller: a new certificate in its store could replace the LDAPS certificate.
+- A valid certificate of another CA, for example a purchased one, is not replaced; the script reports it. A certificate of your own CA is replaced only if the machine has all its names on the list.
+- The archive contains an access code: while it is valid, it can be used to get the certificate of any machine on that list that has not got its own yet. Do not put the archive into shared folders, and delete it after the installation.
+- If group policy allows only signed scripts, the installation stops with a message: the daily task would not run under such a policy.
+- To give a machine more names, add it to the list again: the previous names and settings stay. The button «Изменить» (Edit) changes the rest. A working machine gets new names and settings itself within a day, and a new certificate lifetime applies from the next renewal.
+- If the address or the port of the UI changes, add the machines to the list again and run a new script: they remember the previous address. This is not needed if only the IP address changed, `PUBLIC_URL` has a DNS name and the certificate of the UI is still the same.
+- If you replace the certificate of the UI, Windows must trust the new one. Otherwise run a new script too.
+- The button «Отключить» (Disconnect) revokes the certificate of a machine. To remove everything from the machine too, run this on it as an administrator:
+  ```powershell
+  Unregister-ScheduledTask -TaskName 'Step-CA UI' -Confirm:$false
+  Remove-Item "$env:ProgramFiles\Step-CA UI" -Recurse
+  ```
+  Delete the certificate in `certlm.msc`, section Personal, after you give the services another one.
 </details>
 
 <details>
@@ -331,7 +360,7 @@ sudo docker cp server.crt step-ui:/opt/step-ui/ssl/server.crt
 sudo docker cp server.key step-ui:/opt/step-ui/ssl/server.key
 sudo docker compose restart step-ui
 ```
-The files are kept in a Docker volume and survive updates. The certificate must cover the address you open the UI at.
+The files are kept in a Docker volume and survive updates. The certificate must cover the address you open the UI at. If you give certificates to Windows machines, they must trust it too.
 </details>
 
 <details>
@@ -344,6 +373,8 @@ sudo docker compose up -d
 sudo docker compose restart step-ui
 ```
 If you installed your own certificate, do not delete it, replace it when needed. Certificates issued earlier still contain the previous address of the revocation list.
+
+Windows machines remember the previous address and the previous certificate of the UI. After these steps add them to the list again and run a new script.
 
 If clients use the step-ca API on port 9443 by IP address, also add the new address to `dnsNames` in the file `/home/step/config/ca.json` of the `step-ca` container and run `sudo docker compose restart step-ca`.
 </details>
@@ -393,7 +424,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```bash
 sudo ./install.sh --mode update --lang en
 ```
-The script makes a backup, switches to the release you choose (the latest by default) and restarts the containers. Data stays in Docker volumes, the database is updated at startup. To choose a version without a question, add `--version v1.9.2` (if version 1.8.0 or newer is already installed). Read the [release notes](https://github.com/UncleFi1/step-ca-ui/releases) first.
+The script makes a backup, switches to the release you choose (the latest by default) and restarts the containers. Data stays in Docker volumes, the database is updated at startup. To choose a version without a question, add `--version v1.10.0` (if version 1.8.0 or newer is already installed). Read the [release notes](https://github.com/UncleFi1/step-ca-ui/releases) first.
 
 If the new version does not start, this mode only reports it. The previous version is returned by itself only during an [automatic update](#faq).
 
@@ -473,7 +504,7 @@ When submitting:
     ├── middleware/            # sessions, roles, security headers
     ├── models/                # data structs
     ├── security/              # password hashing and rules, login limits
-    ├── templates/             # HTML templates
+    ├── templates/             # HTML templates and scripts for Windows
     ├── static/                # CSS, JS, xterm.js for the terminal
     ├── Dockerfile
     └── entrypoint.sh          # waits for the database and the CA, creates the TLS certificate
